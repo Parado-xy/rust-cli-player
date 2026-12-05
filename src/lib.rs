@@ -588,7 +588,8 @@ impl App {
         let show_banner = area.height >= 22;
         let show_now = self.pb.current().is_some() || self.message.is_some();
         let banner_h: u16 = if show_banner { 7 } else { 0 };
-        let now_h: u16 = if show_now { 3 } else { 0 };
+        // The bordered player needs two inner rows: title and progress gauge.
+        let now_h: u16 = if show_now { 4 } else { 0 };
         let main_h: u16 = if self.is_slash_mode() || self.lib.view == View::Settings {
             9
         } else {

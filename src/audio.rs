@@ -31,7 +31,15 @@ pub struct RodioAdapter {
 
 impl RodioAdapter {
     pub fn open(volume: f32) -> Result<Self, Box<dyn std::error::Error>> {
-        let device = DeviceSinkBuilder::open_default_sink()?;
+        let device = DeviceSinkBuilder::from_default_device()?
+            .with_buffer_size(rodio::cpal::BufferSize::Fixed(4096))
+            .with_error_callback(|err| {
+                // XRuns are recoverable device timing glitches; stderr corrupts the active TUI.
+                if err.kind() != rodio::CpalErrorKind::Xrun {
+                    eprintln!("audio stream error: {err}");
+                }
+            })
+            .open_sink_or_fallback()?;
         let player = Player::connect_new(device.mixer());
         player.set_volume(volume);
         Ok(Self { device, player, volume })

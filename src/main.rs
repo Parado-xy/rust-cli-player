@@ -17,11 +17,13 @@ use ratatui::{
 };
 mod audio;
 mod config;
+mod hitmap;
 mod i18n;
 mod playback;
 
 use audio::{AudioBackend, RodioAdapter};
 use config::{Config, ConfigStore, FileConfigStore, MemoryConfigStore};
+use hitmap::{Click, HitMap, HitTarget};
 use i18n::{char_width, display_width, Lang, Strings};
 use playback::{Playback, Step};
 use std::{
@@ -114,8 +116,6 @@ struct Picker {
     state: ListState,
     show_hidden: bool,
     audio_count: usize,
-    list_rect: Rect,
-    button_rect: Rect,
     last_click: Option<(Instant, usize)>,
 }
 
@@ -127,8 +127,6 @@ impl Picker {
             state: ListState::default(),
             show_hidden: false,
             audio_count: 0,
-            list_rect: Rect::default(),
-            button_rect: Rect::default(),
             last_click: None,
         };
         p.reload();
@@ -216,22 +214,6 @@ enum Focus {
     Main,
 }
 
-#[derive(Clone, Copy)]
-enum Click {
-    Search,
-    ClearSearch,
-    OpenCommands,
-    Prev,
-    PlayPause,
-    Next,
-    StarCurrent,
-    FavoriteKey,
-    HelpKey,
-    QuitKey,
-    BackToLibrary,
-    SettingsTab(usize),
-}
-
 /// A message for the user, kept untranslated so it follows the language setting.
 enum Notice {
     OpenFolder(String),
@@ -267,21 +249,13 @@ struct App {
     quit: bool,
     dir: Option<PathBuf>,
     picker: Option<Picker>,
-    // mouse hit areas
-    list_rect: Rect,
-    cmd_rect: Rect,
-    settings_rows_rect: Rect,
-    gauge_rect: Rect,
-    buttons: Vec<(Rect, Click)>,
+    /// Click regions of the last rendered frame.
+    hits: HitMap,
     last_click: Option<(Instant, usize)>,
 }
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
-}
-
-fn contains(r: Rect, x: u16, y: u16) -> bool {
-    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
 }
 
 impl App {
@@ -312,11 +286,7 @@ impl App {
             quit: false,
             dir: None,
             picker: None,
-            list_rect: Rect::default(),
-            cmd_rect: Rect::default(),
-            settings_rows_rect: Rect::default(),
-            gauge_rect: Rect::default(),
-            buttons: vec![],
+            hits: HitMap::default(),
             last_click: None,
         };
         app.cmd_state.select(Some(0));
@@ -609,6 +579,41 @@ impl App {
         }
     }
 
+    fn on_hit(&mut self, target: HitTarget) {
+        match target {
+            HitTarget::Button(c) => self.do_click(c),
+            HitTarget::CommandRow(pos) => {
+                if let Some(item) = self.matching_commands().get(pos) {
+                    self.run_command(item.cmd);
+                }
+            }
+            HitTarget::Gauge(frac) => self.pb.seek_fraction(frac),
+            HitTarget::SettingsRow(row) => {
+                if row < self.settings_row_count() {
+                    self.settings_row = row;
+                    self.activate_setting(1);
+                }
+            }
+            HitTarget::ListRow(pos) => {
+                self.focus = Focus::Main;
+                if pos < self.visible.len() {
+                    self.list_state.select(Some(pos));
+                    let dbl = self
+                        .last_click
+                        .is_some_and(|(t, p)| p == pos && t.elapsed() < DOUBLE_CLICK);
+                    if dbl {
+                        self.select_and_play(pos);
+                        self.last_click = None;
+                    } else {
+                        self.last_click = Some((Instant::now(), pos));
+                    }
+                }
+            }
+            // The folder picker handles its own clicks (see `picker_mouse`).
+            HitTarget::PickerRow(_) | HitTarget::PickerSelect => {}
+        }
+    }
+
     fn on_mouse(&mut self, m: MouseEvent) {
         if self.picker.is_some() {
             self.picker_mouse(m);
@@ -636,39 +641,8 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                let (x, y) = (m.column, m.row);
-                // Specific buttons (like [×], footer, controls) take priority over broader search box.
-                if let Some((_, c)) = self.buttons.iter().find(|(r, _)| contains(*r, x, y)).copied() {
-                    self.do_click(c);
-                } else if self.is_slash_mode() && contains(self.cmd_rect, x, y) {
-                    let pos = self.cmd_state.offset() + (y - self.cmd_rect.y) as usize;
-                    if let Some(item) = self.matching_commands().get(pos) {
-                        self.run_command(item.cmd);
-                    }
-                } else if contains(self.gauge_rect, x, y) {
-                    let frac = (x - self.gauge_rect.x) as f64 / self.gauge_rect.width.max(1) as f64;
-                    self.pb.seek_fraction(frac);
-                } else if self.view == View::Settings && contains(self.settings_rows_rect, x, y) {
-                    let row = (y - self.settings_rows_rect.y) as usize;
-                    if row < self.settings_row_count() {
-                        self.settings_row = row;
-                        self.activate_setting(1);
-                    }
-                } else if contains(self.list_rect, x, y) && self.view != View::Settings {
-                    self.focus = Focus::Main;
-                    let pos = self.list_state.offset() + (y - self.list_rect.y) as usize;
-                    if pos < self.visible.len() {
-                        self.list_state.select(Some(pos));
-                        let dbl = self
-                            .last_click
-                            .is_some_and(|(t, p)| p == pos && t.elapsed() < DOUBLE_CLICK);
-                        if dbl {
-                            self.select_and_play(pos);
-                            self.last_click = None;
-                        } else {
-                            self.last_click = Some((Instant::now(), pos));
-                        }
-                    }
+                if let Some(target) = self.hits.hit_test(m.column, m.row) {
+                    self.on_hit(target);
                 }
             }
             _ => {}
@@ -677,28 +651,25 @@ impl App {
 
     fn picker_mouse(&mut self, m: MouseEvent) {
         let mut choose: Option<PathBuf> = None;
+        let target = self.hits.hit_test(m.column, m.row);
         if let Some(p) = self.picker.as_mut() {
             match m.kind {
                 MouseEventKind::ScrollUp => p.move_sel(-3),
                 MouseEventKind::ScrollDown => p.move_sel(3),
-                MouseEventKind::Down(MouseButton::Left) => {
-                    let (x, y) = (m.column, m.row);
-                    if contains(p.button_rect, x, y) {
-                        choose = Some(p.cwd.clone());
-                    } else if contains(p.list_rect, x, y) {
-                        let pos = p.state.offset() + (y - p.list_rect.y) as usize;
-                        if pos < p.entries.len() {
-                            p.state.select(Some(pos));
-                            let dbl = p.last_click.is_some_and(|(t, i)| i == pos && t.elapsed() < DOUBLE_CLICK);
-                            if dbl {
-                                p.enter_selected();
-                                p.last_click = None;
-                            } else {
-                                p.last_click = Some((Instant::now(), pos));
-                            }
+                MouseEventKind::Down(MouseButton::Left) => match target {
+                    Some(HitTarget::PickerSelect) => choose = Some(p.cwd.clone()),
+                    Some(HitTarget::PickerRow(pos)) if pos < p.entries.len() => {
+                        p.state.select(Some(pos));
+                        let dbl = p.last_click.is_some_and(|(t, i)| i == pos && t.elapsed() < DOUBLE_CLICK);
+                        if dbl {
+                            p.enter_selected();
+                            p.last_click = None;
+                        } else {
+                            p.last_click = Some((Instant::now(), pos));
                         }
                     }
-                }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -893,11 +864,7 @@ impl App {
 
     fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
-        self.buttons.clear();
-        self.gauge_rect = Rect::default();
-        self.list_rect = Rect::default();
-        self.cmd_rect = Rect::default();
-        self.settings_rows_rect = Rect::default();
+        let mut hits = HitMap::default();
 
         let width = area.width.min(72);
         let col = |r: Rect| Rect {
@@ -938,24 +905,25 @@ impl App {
         if show_banner {
             self.draw_banner(f, col(banner));
         }
-        self.draw_search(f, col(search));
+        self.draw_search(f, &mut hits, col(search));
         if self.is_slash_mode() {
-            self.draw_commands(f, col(main));
+            self.draw_commands(f, &mut hits, col(main));
         } else if self.view == View::Settings {
-            self.draw_settings(f, col(main));
+            self.draw_settings(f, &mut hits, col(main));
         } else {
-            self.draw_list(f, col(main));
+            self.draw_list(f, &mut hits, col(main));
         }
         if show_now {
-            self.draw_now_playing(f, col(now));
+            self.draw_now_playing(f, &mut hits, col(now));
         }
-        self.draw_footer(f, footer);
+        self.draw_footer(f, &mut hits, footer);
         if self.show_help {
             self.draw_help(f, area);
         }
         if self.picker.is_some() {
-            self.draw_picker(f, area);
+            self.draw_picker(f, &mut hits, area);
         }
+        self.hits = hits;
     }
 
     fn draw_banner(&self, f: &mut Frame, area: Rect) {
@@ -981,7 +949,7 @@ impl App {
         f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
     }
 
-    fn draw_search(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_search(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let active = self.focus == Focus::Search;
         let border = if active { ACCENT } else { Color::Gray };
@@ -1001,8 +969,8 @@ impl App {
         let left_w = inner.width.saturating_sub(hw + 1);
         let left_r = Rect { width: left_w, ..inner };
         let right_r = Rect { x: inner.x + left_w + 1, width: hw.min(inner.width), ..inner };
-        self.buttons.push((right_r, click));
-        self.buttons.push((left_r, Click::Search));
+        hits.buttons.push((right_r, click));
+        hits.buttons.push((left_r, Click::Search));
 
         let body = if self.query.is_empty() && !active {
             Line::from(vec![
@@ -1020,13 +988,13 @@ impl App {
         f.render_widget(Paragraph::new(Span::styled(hint, Style::new().fg(TEAL).bold())), right_r);
     }
 
-    fn draw_commands(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_commands(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(ACCENT);
-        self.cmd_rect = block.inner(area);
+        hits.commands = block.inner(area);
 
         let cmds = self.matching_commands();
         let items: Vec<ListItem> = cmds
@@ -1048,9 +1016,10 @@ impl App {
             area,
             &mut self.cmd_state,
         );
+        hits.commands_offset = self.cmd_state.offset();
     }
 
-    fn draw_list(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_list(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let title = match self.view {
             View::Library => s.view_library,
@@ -1069,7 +1038,7 @@ impl App {
         if self.view != View::Library {
             block = block.title_bottom(Line::from(s.list_back_hint).dark_gray().right_aligned());
         }
-        self.list_rect = block.inner(area);
+        hits.list = block.inner(area);
 
         if self.visible.is_empty() {
             let msg = match self.view {
@@ -1123,9 +1092,10 @@ impl App {
             area,
             &mut self.list_state,
         );
+        hits.list_offset = self.list_state.offset();
     }
 
-    fn draw_settings(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_settings(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let block = Block::default()
             .borders(Borders::ALL)
@@ -1157,11 +1127,11 @@ impl App {
         let t0_w = display_width(s.tab_playback) as u16;
         let t1_w = display_width(s.tab_library) as u16;
         let back = Span::styled(s.btn_back, Style::new().fg(TEAL));
-        self.buttons.push((Rect { x: tabs_r.x + 1, y: tabs_r.y, width: t0_w, height: 1 }, Click::SettingsTab(0)));
-        self.buttons.push((Rect { x: tabs_r.x + 1 + t0_w + 2, y: tabs_r.y, width: t1_w, height: 1 }, Click::SettingsTab(1)));
+        hits.buttons.push((Rect { x: tabs_r.x + 1, y: tabs_r.y, width: t0_w, height: 1 }, Click::SettingsTab(0)));
+        hits.buttons.push((Rect { x: tabs_r.x + 1 + t0_w + 2, y: tabs_r.y, width: t1_w, height: 1 }, Click::SettingsTab(1)));
         let bw = display_width(s.btn_back) as u16;
         let br = Rect { x: tabs_r.x + tabs_r.width.saturating_sub(bw + 1), y: tabs_r.y, width: bw, height: 1 };
-        self.buttons.push((br, Click::BackToLibrary));
+        hits.buttons.push((br, Click::BackToLibrary));
         f.render_widget(Paragraph::new(Line::from(vec![Span::raw(" "), t0, Span::raw("  "), t1])), tabs_r);
         f.render_widget(Paragraph::new(back), br);
 
@@ -1185,7 +1155,7 @@ impl App {
             ]
         };
 
-        self.settings_rows_rect = rows_r;
+        hits.settings_rows = rows_r;
         let w = rows_r.width as usize;
         let lines: Vec<Line> = rows
             .into_iter()
@@ -1228,7 +1198,7 @@ impl App {
         f.render_widget(Paragraph::new(lines), rows_r);
     }
 
-    fn draw_now_playing(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_now_playing(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -1276,7 +1246,7 @@ impl App {
         let mut x = top.x + top.width.saturating_sub(ctrl_w);
         let mut spans = vec![];
         for (lbl, click, col) in controls {
-            self.buttons.push((Rect { x, y: top.y, width: 2, height: 1 }, click));
+            hits.buttons.push((Rect { x, y: top.y, width: 2, height: 1 }, click));
             spans.push(Span::styled(lbl, Style::new().fg(col).bold()));
             spans.push(Span::raw(" "));
             x += 3;
@@ -1298,7 +1268,7 @@ impl App {
             Some(t) => format!("{} / {}", fmt_time(pos), fmt_time(t)),
             None => fmt_time(pos),
         };
-        self.gauge_rect = bar;
+        hits.gauge = bar;
         f.render_widget(
             Gauge::default()
                 .gauge_style(Style::new().fg(ACCENT))
@@ -1309,7 +1279,7 @@ impl App {
         );
     }
 
-    fn draw_footer(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_footer(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let items: [(&str, &str, Click); 4] = [
             ("/", s.foot_commands, Click::OpenCommands),
@@ -1322,7 +1292,7 @@ impl App {
         let mut spans = vec![];
         for (k, d, click) in items {
             let w = (k.len() + display_width(d) + 3) as u16;
-            self.buttons.push((Rect { x, y: area.y, width: w, height: 1 }, click));
+            hits.buttons.push((Rect { x, y: area.y, width: w, height: 1 }, click));
             spans.push(Span::styled("[", Style::new().dark_gray()));
             spans.push(Span::styled(k, Style::new().fg(AMBER).bold()));
             spans.push(Span::styled("] ", Style::new().dark_gray()));
@@ -1371,7 +1341,7 @@ impl App {
         );
     }
 
-    fn draw_picker(&mut self, f: &mut Frame, area: Rect) {
+    fn draw_picker(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let Some(p) = self.picker.as_mut() else { return };
         let w = 74.min(area.width);
@@ -1406,7 +1376,8 @@ impl App {
             head,
         );
 
-        p.list_rect = list;
+        hits.picker_open = true;
+        hits.picker_list = list;
         let items: Vec<ListItem> = p
             .entries
             .iter()
@@ -1427,11 +1398,12 @@ impl App {
             list,
             &mut p.state,
         );
+        hits.picker_offset = p.state.offset();
 
         let label = s.picker_select;
         let bw = display_width(label) as u16;
-        p.button_rect = Rect { x: button.x + (button.width.saturating_sub(bw)) / 2, width: bw.min(button.width), ..button };
-        f.render_widget(Paragraph::new(Span::styled(label, Style::new().fg(ACCENT).bold())), p.button_rect);
+        hits.picker_select = Rect { x: button.x + (button.width.saturating_sub(bw)) / 2, width: bw.min(button.width), ..button };
+        f.render_widget(Paragraph::new(Span::styled(label, Style::new().fg(ACCENT).bold())), hits.picker_select);
     }
 }
 

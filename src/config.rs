@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HISTORY_LIMIT: usize = 30;
+pub const HISTORY_LIMIT: usize = 30;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {

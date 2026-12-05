@@ -12,31 +12,36 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph},
     DefaultTerminal, Frame,
 };
 mod audio;
 mod config;
 mod hitmap;
 mod i18n;
+mod library;
+mod palette;
+mod picker;
 mod playback;
+mod settings;
 
 use audio::{AudioBackend, RodioAdapter};
 use config::{Config, ConfigStore, FileConfigStore, MemoryConfigStore};
 use hitmap::{Click, HitMap, HitTarget};
 use i18n::{char_width, display_width, Lang, Strings};
+use library::{scan, LibraryView, View};
+use palette::{Cmd, CommandPalette};
+use picker::{Picker, PickerOutcome};
 use playback::{Playback, Step};
+use settings::{SettingAction, SettingsPanel};
 use std::{
-    collections::HashSet,
-    fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ACCENT: Color = Color::Rgb(118, 92, 232);
 const TEAL: Color = Color::Rgb(0, 128, 138);
 const AMBER: Color = Color::Rgb(190, 100, 20);
-const AUDIO_EXTS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "mp4"];
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 #[derive(Parser)]
@@ -47,166 +52,7 @@ struct Cli {
     dir: Option<PathBuf>,
 }
 
-// ───────────── library scanning ─────────────
-
-struct Song {
-    title: String,
-    ext: String,
-    path: PathBuf,
-}
-
-fn is_audio(p: &Path) -> bool {
-    p.is_file()
-        && p.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| AUDIO_EXTS.contains(&e.to_lowercase().as_str()))
-}
-
-fn scan(dir: &Path) -> std::io::Result<Vec<Song>> {
-    let mut songs: Vec<Song> = fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| is_audio(p))
-        .map(|p| Song {
-            title: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-            ext: p.extension().map(|s| s.to_string_lossy().to_uppercase()).unwrap_or_default(),
-            path: p,
-        })
-        .collect();
-    songs.sort_by_key(|s| s.title.to_lowercase());
-    Ok(songs)
-}
-
-// ───────────── slash commands ─────────────
-
-#[derive(Clone, Copy)]
-enum Cmd {
-    Settings,
-    Favorites,
-    History,
-    Library,
-    Folder,
-    Clear,
-    Help,
-}
-
-struct CmdItem {
-    tag: fn(&Strings) -> &'static str,
-    name: &'static str,
-    desc: fn(&Strings) -> &'static str,
-    cmd: Cmd,
-    color: Color,
-}
-
-const COMMANDS: &[CmdItem] = &[
-    CmdItem { tag: |s| s.tag_settings, name: "settings", desc: |s| s.cmd_settings, cmd: Cmd::Settings, color: TEAL },
-    CmdItem { tag: |s| s.tag_favorites, name: "favorites", desc: |s| s.cmd_favorites, cmd: Cmd::Favorites, color: AMBER },
-    CmdItem { tag: |s| s.tag_history, name: "history", desc: |s| s.cmd_history, cmd: Cmd::History, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "library", desc: |s| s.cmd_library, cmd: Cmd::Library, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "folder", desc: |s| s.cmd_folder, cmd: Cmd::Folder, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "clear", desc: |s| s.cmd_clear, cmd: Cmd::Clear, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "help", desc: |s| s.cmd_help, cmd: Cmd::Help, color: TEAL },
-];
-
-// ───────────── folder picker ─────────────
-
-struct Picker {
-    cwd: PathBuf,
-    entries: Vec<(String, PathBuf)>,
-    state: ListState,
-    show_hidden: bool,
-    audio_count: usize,
-    last_click: Option<(Instant, usize)>,
-}
-
-impl Picker {
-    fn new(start: PathBuf) -> Self {
-        let mut p = Picker {
-            cwd: start,
-            entries: vec![],
-            state: ListState::default(),
-            show_hidden: false,
-            audio_count: 0,
-            last_click: None,
-        };
-        p.reload();
-        p
-    }
-
-    fn reload(&mut self) {
-        let mut dirs: Vec<(String, PathBuf)> = vec![];
-        let mut audio = 0;
-        if let Ok(rd) = fs::read_dir(&self.cwd) {
-            for e in rd.filter_map(|e| e.ok()) {
-                let path = e.path();
-                let name = e.file_name().to_string_lossy().to_string();
-                if path.is_dir() {
-                    if self.show_hidden || !name.starts_with('.') {
-                        dirs.push((name, path));
-                    }
-                } else if is_audio(&path) {
-                    audio += 1;
-                }
-            }
-        }
-        dirs.sort_by_key(|(n, _)| n.to_lowercase());
-        self.entries.clear();
-        if let Some(parent) = self.cwd.parent() {
-            self.entries.push(("..".into(), parent.to_path_buf()));
-        }
-        self.entries.extend(dirs);
-        self.audio_count = audio;
-        self.state.select(Some(0));
-        *self.state.offset_mut() = 0;
-    }
-
-    fn enter(&mut self, path: PathBuf) {
-        self.cwd = path;
-        self.reload();
-    }
-
-    fn up(&mut self) {
-        if let Some(parent) = self.cwd.parent() {
-            let from = self.cwd.clone();
-            self.cwd = parent.to_path_buf();
-            self.reload();
-            if let Some(i) = self.entries.iter().position(|(_, p)| *p == from) {
-                self.state.select(Some(i));
-            }
-        }
-    }
-
-    fn enter_selected(&mut self) {
-        if let Some(i) = self.state.selected() {
-            if let Some((name, path)) = self.entries.get(i).cloned() {
-                if name == ".." {
-                    self.up();
-                } else {
-                    self.enter(path);
-                }
-            }
-        }
-    }
-
-    fn move_sel(&mut self, d: isize) {
-        if self.entries.is_empty() {
-            return;
-        }
-        let len = self.entries.len() as isize;
-        let cur = self.state.selected().unwrap_or(0) as isize;
-        self.state.select(Some((cur + d).rem_euclid(len) as usize));
-    }
-}
-
 // ───────────── app state ─────────────
-
-#[derive(Clone, Copy, PartialEq)]
-enum View {
-    Library,
-    Favorites,
-    History,
-    Settings,
-}
 
 #[derive(PartialEq)]
 enum Focus {
@@ -230,20 +76,14 @@ impl Notice {
 }
 
 struct App {
-    songs: Vec<Song>,
-    visible: Vec<usize>, // indices into `songs`
-    list_state: ListState,
-    cmd_state: ListState,
-    view: View,
+    lib: LibraryView,
+    palette: CommandPalette,
+    settings: SettingsPanel,
     focus: Focus,
     query: String,
     pb: Playback,
     store: Box<dyn ConfigStore>,
     lang: Lang,
-    favorites: HashSet<PathBuf>,
-    history_paths: Vec<PathBuf>,
-    settings_tab: usize,
-    settings_row: usize,
     message: Option<Notice>,
     show_help: bool,
     quit: bool,
@@ -267,20 +107,14 @@ impl App {
     ) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         let mut app = App {
-            songs: vec![],
-            visible: vec![],
-            list_state: ListState::default(),
-            cmd_state: ListState::default(),
-            view: View::Library,
+            lib: LibraryView::new(cfg.favorites, cfg.history),
+            palette: CommandPalette::new(),
+            settings: SettingsPanel::default(),
             focus: Focus::Main,
             query: String::new(),
             pb: Playback::new(backend, cfg.volume, cfg.repeat, cfg.shuffle, seed),
             store,
             lang: cfg.lang,
-            favorites: cfg.favorites.into_iter().collect(),
-            history_paths: cfg.history,
-            settings_tab: 0,
-            settings_row: 0,
             message: None,
             show_help: false,
             quit: false,
@@ -289,7 +123,6 @@ impl App {
             hits: HitMap::default(),
             last_click: None,
         };
-        app.cmd_state.select(Some(0));
         match dir {
             Some(d) => app.load_dir(d),
             None => app.open_picker(),
@@ -304,8 +137,8 @@ impl App {
             repeat: self.pb.repeat,
             shuffle: self.pb.shuffle,
             lang: self.lang,
-            favorites: self.favorites.iter().cloned().collect(),
-            history: self.history_paths.clone(),
+            favorites: self.lib.favorites.iter().cloned().collect(),
+            history: self.lib.history.clone(),
         });
     }
 
@@ -313,13 +146,11 @@ impl App {
         match scan(&dir) {
             Ok(songs) => {
                 self.pb.stop();
-                self.songs = songs;
+                self.lib.load(songs);
                 self.query.clear();
                 self.pb.clear_skip_back();
                 self.dir = Some(dir);
-                self.view = View::Library;
                 self.message = None;
-                self.refilter();
                 self.save_config();
             }
             Err(e) => self.message = Some(Notice::OpenFolder(e.to_string())),
@@ -344,67 +175,30 @@ impl App {
         self.focus == Focus::Search && self.query.starts_with('/')
     }
 
-    fn matching_commands(&self) -> Vec<&'static CmdItem> {
-        let q = self.query.trim_start_matches('/').to_lowercase();
-        let s = self.lang.strings();
-        COMMANDS
-            .iter()
-            .filter(|c| q.is_empty() || c.name.contains(&q) || (c.desc)(s).to_lowercase().contains(&q))
-            .collect()
+    fn matching_commands(&self) -> Vec<&'static palette::CmdItem> {
+        self.palette.matching(&self.query, self.lang.strings())
     }
 
     fn refilter(&mut self) {
-        let q = if self.query.starts_with('/') {
-            String::new()
-        } else {
-            self.query.to_lowercase()
-        };
-        let base: Vec<usize> = match self.view {
-            View::Library | View::Settings => (0..self.songs.len()).collect(),
-            View::Favorites => (0..self.songs.len())
-                .filter(|&i| self.favorites.contains(&self.songs[i].path))
-                .collect(),
-            View::History => self
-                .history_paths
-                .iter()
-                .filter_map(|p| self.songs.iter().position(|s| &s.path == p))
-                .collect(),
-        };
-        self.visible = base
-            .into_iter()
-            .filter(|&i| q.is_empty() || self.songs[i].title.to_lowercase().contains(&q))
-            .collect();
-        self.list_state.select(if self.visible.is_empty() { None } else { Some(0) });
-        *self.list_state.offset_mut() = 0;
+        self.lib.refilter(&self.query);
     }
 
     fn set_view(&mut self, v: View) {
-        self.view = v;
         self.focus = Focus::Main;
+        self.lib.set_view(v, &self.query);
         if v == View::Settings {
-            self.settings_row = 0;
-        } else {
-            self.refilter();
+            self.settings.reset_row();
         }
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        if self.visible.is_empty() {
-            return;
-        }
-        let len = self.visible.len() as isize;
-        let cur = self.list_state.selected().unwrap_or(0) as isize;
-        self.list_state.select(Some((cur + delta).rem_euclid(len) as usize));
     }
 
     fn move_cmd(&mut self, delta: isize) {
-        let len = self.matching_commands().len() as isize;
-        if len == 0 {
-            self.cmd_state.select(None);
-            return;
-        }
-        let cur = self.cmd_state.selected().unwrap_or(0) as isize;
-        self.cmd_state.select(Some((cur + delta).rem_euclid(len) as usize));
+        self.palette.step(delta, &self.query, self.lang.strings());
+    }
+
+    fn open_commands(&mut self) {
+        self.focus = Focus::Search;
+        self.query = "/".into();
+        self.palette.reset();
     }
 
     fn run_command(&mut self, cmd: Cmd) {
@@ -414,12 +208,8 @@ impl App {
             Cmd::Settings => self.set_view(View::Settings),
             Cmd::Favorites => self.set_view(View::Favorites),
             Cmd::History => self.set_view(View::History),
-            Cmd::Library => self.set_view(View::Library),
+            Cmd::Library | Cmd::Clear => self.set_view(View::Library),
             Cmd::Folder => self.open_picker(),
-            Cmd::Clear => {
-                self.view = View::Library;
-                self.refilter();
-            }
             Cmd::Help => self.show_help = true,
         }
     }
@@ -429,50 +219,41 @@ impl App {
         match step {
             Step::Played(id) => {
                 self.message = None;
-                self.select_track(id);
-                let path = self.songs[id].path.clone();
-                self.history_paths.retain(|p| p != &path);
-                self.history_paths.insert(0, path);
-                self.history_paths.truncate(30);
+                self.lib.select_track(id);
+                self.lib.record_played(id);
                 self.save_config();
             }
             Step::Failed(id, e) => {
-                self.select_track(id);
+                self.lib.select_track(id);
                 self.message = Some(Notice::Play(e));
             }
             Step::Restarted | Step::Stopped | Step::Idle => {}
         }
     }
 
-    fn select_track(&mut self, id: usize) {
-        if let Some(p) = self.visible.iter().position(|&i| i == id) {
-            self.list_state.select(Some(p));
-        }
-    }
-
     fn select_and_play(&mut self, pos: usize) {
-        if let Some(&id) = self.visible.get(pos) {
-            let songs = &self.songs;
-            let step = self.pb.start(id, &|i| songs[i].path.clone());
+        if let Some(&id) = self.lib.visible.get(pos) {
+            let lib = &self.lib;
+            let step = self.pb.start(id, &|i| lib.path_of(i));
             self.apply_step(step);
         }
     }
 
     fn play_selected(&mut self) {
-        if let Some(sel) = self.list_state.selected() {
+        if let Some(sel) = self.lib.list_state.selected() {
             self.select_and_play(sel);
         }
     }
 
     fn next(&mut self, auto: bool) {
-        let songs = &self.songs;
-        let step = self.pb.next(auto, &self.visible, &|i| songs[i].path.clone());
+        let lib = &self.lib;
+        let step = self.pb.next(auto, &lib.visible, &|i| lib.path_of(i));
         self.apply_step(step);
     }
 
     fn prev(&mut self) {
-        let songs = &self.songs;
-        let step = self.pb.prev(&self.visible, &|i| songs[i].path.clone());
+        let lib = &self.lib;
+        let step = self.pb.prev(&lib.visible, &|i| lib.path_of(i));
         self.apply_step(step);
     }
 
@@ -484,14 +265,8 @@ impl App {
 
     fn toggle_favorite(&mut self, song_idx: Option<usize>) {
         let Some(idx) = song_idx else { return };
-        let path = self.songs[idx].path.clone();
-        if !self.favorites.remove(&path) {
-            self.favorites.insert(path);
-        }
+        self.lib.toggle_favorite(idx, &self.query);
         self.save_config();
-        if self.view == View::Favorites {
-            self.refilter();
-        }
     }
 
     fn change_volume(&mut self, delta: f32) {
@@ -500,45 +275,26 @@ impl App {
     }
 
     fn tick(&mut self) {
-        let songs = &self.songs;
-        if let Some(step) = self.pb.tick(&self.visible, &|i| songs[i].path.clone()) {
+        let lib = &self.lib;
+        if let Some(step) = self.pb.tick(&lib.visible, &|i| lib.path_of(i)) {
             self.apply_step(step);
         }
     }
 
-    fn settings_row_count(&self) -> usize {
-        if self.settings_tab == 0 { 4 } else { 3 }
-    }
-
-    fn activate_setting(&mut self, delta: isize) {
-        match (self.settings_tab, self.settings_row) {
-            (0, 0) => {
-                self.pb.repeat = self.pb.repeat.next();
-                self.save_config();
+    fn activate_setting(&mut self, direction: isize) {
+        let Some(action) = self.settings.action(direction) else { return };
+        match action {
+            SettingAction::CycleRepeat => self.pb.repeat = self.pb.repeat.next(),
+            SettingAction::ToggleShuffle => self.pb.shuffle = !self.pb.shuffle,
+            SettingAction::Volume(d) => return self.change_volume(d),
+            SettingAction::Language(d) => {
+                self.lang = if d < 0 { self.lang.prev() } else { self.lang.next() }
             }
-            (0, 1) => {
-                self.pb.shuffle = !self.pb.shuffle;
-                self.save_config();
-            }
-            (0, 2) => {
-                let d = if delta < 0 { -0.05 } else { 0.05 };
-                self.change_volume(d);
-            }
-            (0, 3) => {
-                self.lang = if delta < 0 { self.lang.prev() } else { self.lang.next() };
-                self.save_config();
-            }
-            (1, 0) => self.open_picker(),
-            (1, 1) => {
-                self.history_paths.clear();
-                self.save_config();
-            }
-            (1, 2) => {
-                self.favorites.clear();
-                self.save_config();
-            }
-            _ => {}
+            SettingAction::OpenFolder => return self.open_picker(),
+            SettingAction::ClearHistory => self.lib.history.clear(),
+            SettingAction::ClearFavorites => self.lib.favorites.clear(),
         }
+        self.save_config();
     }
 
     // ───────────── input ─────────────
@@ -548,34 +304,22 @@ impl App {
             Click::Search => self.focus = Focus::Search,
             Click::ClearSearch => {
                 self.query.clear();
-                self.view = View::Library;
                 self.focus = Focus::Main;
-                self.refilter();
+                self.set_view(View::Library);
             }
-            Click::OpenCommands => {
-                self.focus = Focus::Search;
-                self.query = "/".into();
-                self.cmd_state.select(Some(0));
-            }
+            Click::OpenCommands => self.open_commands(),
             Click::Prev => self.prev(),
             Click::PlayPause => self.toggle_pause(),
             Click::Next => self.next(false),
             Click::StarCurrent => self.toggle_favorite(self.pb.current()),
             Click::FavoriteKey => {
-                let target = self
-                    .list_state
-                    .selected()
-                    .and_then(|s| self.visible.get(s).copied())
-                    .or(self.pb.current());
+                let target = self.lib.selected_id().or(self.pb.current());
                 self.toggle_favorite(target);
             }
             Click::HelpKey => self.show_help = !self.show_help,
             Click::QuitKey => self.quit = true,
             Click::BackToLibrary => self.set_view(View::Library),
-            Click::SettingsTab(t) => {
-                self.settings_tab = t;
-                self.settings_row = 0;
-            }
+            Click::SettingsTab(t) => self.settings.set_tab(t),
         }
     }
 
@@ -589,15 +333,14 @@ impl App {
             }
             HitTarget::Gauge(frac) => self.pb.seek_fraction(frac),
             HitTarget::SettingsRow(row) => {
-                if row < self.settings_row_count() {
-                    self.settings_row = row;
+                if self.settings.select_row(row) {
                     self.activate_setting(1);
                 }
             }
             HitTarget::ListRow(pos) => {
                 self.focus = Focus::Main;
-                if pos < self.visible.len() {
-                    self.list_state.select(Some(pos));
+                if pos < self.lib.visible.len() {
+                    self.lib.list_state.select(Some(pos));
                     let dbl = self
                         .last_click
                         .is_some_and(|(t, p)| p == pos && t.elapsed() < DOUBLE_CLICK);
@@ -629,15 +372,15 @@ impl App {
             MouseEventKind::ScrollUp => {
                 if self.is_slash_mode() {
                     self.move_cmd(-1);
-                } else if self.view != View::Settings {
-                    self.move_selection(-3);
+                } else if self.lib.view != View::Settings {
+                    self.lib.move_selection(-3);
                 }
             }
             MouseEventKind::ScrollDown => {
                 if self.is_slash_mode() {
                     self.move_cmd(1);
-                } else if self.view != View::Settings {
-                    self.move_selection(3);
+                } else if self.lib.view != View::Settings {
+                    self.lib.move_selection(3);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -650,63 +393,47 @@ impl App {
     }
 
     fn picker_mouse(&mut self, m: MouseEvent) {
-        let mut choose: Option<PathBuf> = None;
         let target = self.hits.hit_test(m.column, m.row);
-        if let Some(p) = self.picker.as_mut() {
-            match m.kind {
-                MouseEventKind::ScrollUp => p.move_sel(-3),
-                MouseEventKind::ScrollDown => p.move_sel(3),
-                MouseEventKind::Down(MouseButton::Left) => match target {
-                    Some(HitTarget::PickerSelect) => choose = Some(p.cwd.clone()),
-                    Some(HitTarget::PickerRow(pos)) if pos < p.entries.len() => {
-                        p.state.select(Some(pos));
-                        let dbl = p.last_click.is_some_and(|(t, i)| i == pos && t.elapsed() < DOUBLE_CLICK);
-                        if dbl {
-                            p.enter_selected();
-                            p.last_click = None;
-                        } else {
-                            p.last_click = Some((Instant::now(), pos));
-                        }
-                    }
-                    _ => {}
-                },
-                _ => {}
+        let Some(p) = self.picker.as_mut() else { return };
+        let outcome = match (m.kind, target) {
+            (MouseEventKind::ScrollUp, _) => {
+                p.move_sel(-3);
+                PickerOutcome::None
             }
-        }
-        if let Some(d) = choose {
-            self.picker = None;
-            self.load_dir(d);
-        }
+            (MouseEventKind::ScrollDown, _) => {
+                p.move_sel(3);
+                PickerOutcome::None
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(HitTarget::PickerSelect)) => {
+                PickerOutcome::Choose(p.cwd.clone())
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(HitTarget::PickerRow(pos))) => {
+                p.click_row(pos);
+                PickerOutcome::None
+            }
+            _ => PickerOutcome::None,
+        };
+        self.finish_picker(outcome);
     }
 
     fn picker_key(&mut self, code: KeyCode) {
-        let mut choose: Option<PathBuf> = None;
-        let mut cancel = false;
-        if let Some(p) = self.picker.as_mut() {
-            match code {
-                KeyCode::Esc | KeyCode::Char('q') => cancel = true,
-                KeyCode::Down | KeyCode::Char('j') => p.move_sel(1),
-                KeyCode::Up | KeyCode::Char('k') => p.move_sel(-1),
-                KeyCode::PageDown => p.move_sel(10),
-                KeyCode::PageUp => p.move_sel(-10),
-                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => p.enter_selected(),
-                KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => p.up(),
-                KeyCode::Char('~') => p.enter(home()),
-                KeyCode::Char('.') => {
-                    p.show_hidden = !p.show_hidden;
-                    p.reload();
-                }
-                KeyCode::Char(' ') | KeyCode::Char('c') => choose = Some(p.cwd.clone()),
-                _ => {}
+        let Some(p) = self.picker.as_mut() else { return };
+        let outcome = p.on_key(code, &home());
+        self.finish_picker(outcome);
+    }
+
+    fn finish_picker(&mut self, outcome: PickerOutcome) {
+        match outcome {
+            PickerOutcome::None => {}
+            PickerOutcome::Choose(d) => {
+                self.picker = None;
+                self.load_dir(d);
             }
-        }
-        if let Some(d) = choose {
-            self.picker = None;
-            self.load_dir(d);
-        } else if cancel {
-            self.picker = None;
-            if self.dir.is_none() {
-                self.quit = true;
+            PickerOutcome::Cancel => {
+                self.picker = None;
+                if self.dir.is_none() {
+                    self.quit = true;
+                }
             }
         }
     }
@@ -725,138 +452,123 @@ impl App {
             return;
         }
         match self.focus {
-            Focus::Search => match code {
-                KeyCode::Esc => {
-                    if self.query.starts_with('/') {
-                        self.query.clear();
+            Focus::Search => self.on_search_key(code),
+            Focus::Main if self.lib.view == View::Settings => self.on_settings_key(code),
+            Focus::Main => self.on_main_key(code),
+        }
+    }
+
+    fn on_search_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => {
+                if self.query.starts_with('/') {
+                    self.query.clear();
+                }
+                self.focus = Focus::Main;
+            }
+            KeyCode::Tab => self.focus = Focus::Main,
+            KeyCode::Enter => {
+                if self.is_slash_mode() {
+                    if let Some(cmd) = self.palette.highlighted(&self.query, self.lang.strings()) {
+                        self.run_command(cmd);
                     }
+                } else {
+                    self.play_selected();
                     self.focus = Focus::Main;
                 }
-                KeyCode::Tab => self.focus = Focus::Main,
-                KeyCode::Enter => {
-                    if self.is_slash_mode() {
-                        let cmds = self.matching_commands();
-                        if let Some(sel) = self.cmd_state.selected() {
-                            if let Some(c) = cmds.get(sel) {
-                                self.run_command(c.cmd);
-                            }
-                        }
-                    } else {
-                        self.play_selected();
-                        self.focus = Focus::Main;
-                    }
+            }
+            KeyCode::Down => {
+                if self.is_slash_mode() {
+                    self.move_cmd(1);
+                } else {
+                    self.lib.move_selection(1);
                 }
-                KeyCode::Down => {
-                    if self.is_slash_mode() {
-                        self.move_cmd(1);
-                    } else {
-                        self.move_selection(1);
-                    }
+            }
+            KeyCode::Up => {
+                if self.is_slash_mode() {
+                    self.move_cmd(-1);
+                } else {
+                    self.lib.move_selection(-1);
                 }
-                KeyCode::Up => {
-                    if self.is_slash_mode() {
-                        self.move_cmd(-1);
-                    } else {
-                        self.move_selection(-1);
-                    }
+            }
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.query_changed();
+            }
+            KeyCode::Char(c) => {
+                self.query.push(c);
+                self.query_changed();
+            }
+            _ => {}
+        }
+    }
+
+    fn query_changed(&mut self) {
+        if self.query.starts_with('/') {
+            self.palette.reset();
+        } else {
+            self.refilter();
+        }
+    }
+
+    fn on_settings_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => self.set_view(View::Library),
+            KeyCode::Char('/') => self.open_commands(),
+            KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Tab | KeyCode::BackTab => self.settings.toggle_tab(),
+            KeyCode::Down | KeyCode::Char('j') => self.settings.next_row(),
+            KeyCode::Up | KeyCode::Char('k') => self.settings.prev_row(),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') => {
+                self.activate_setting(1)
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.activate_setting(-1),
+            _ => {}
+        }
+    }
+
+    fn on_main_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Esc => {
+                if !self.query.is_empty() {
+                    self.query.clear();
+                    self.refilter();
+                } else if self.lib.view != View::Library {
+                    self.set_view(View::Library);
+                } else {
+                    self.quit = true;
                 }
-                KeyCode::Backspace => {
-                    self.query.pop();
-                    if self.query.starts_with('/') {
-                        self.cmd_state.select(Some(0));
-                    } else {
-                        self.refilter();
-                    }
-                }
-                KeyCode::Char(c) => {
-                    self.query.push(c);
-                    if self.query.starts_with('/') {
-                        self.cmd_state.select(Some(0));
-                    } else {
-                        self.refilter();
-                    }
-                }
-                _ => {}
-            },
-            Focus::Main if self.view == View::Settings => match code {
-                KeyCode::Esc | KeyCode::Char('q') => self.set_view(View::Library),
-                KeyCode::Char('/') => {
-                    self.focus = Focus::Search;
-                    self.query = "/".into();
-                    self.cmd_state.select(Some(0));
-                }
-                KeyCode::Char('?') => self.show_help = true,
-                KeyCode::Tab | KeyCode::BackTab => {
-                    self.settings_tab = 1 - self.settings_tab;
-                    self.settings_row = 0;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.settings_row = (self.settings_row + 1) % self.settings_row_count();
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    let n = self.settings_row_count();
-                    self.settings_row = (self.settings_row + n - 1) % n;
-                }
-                KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') => {
-                    self.activate_setting(1);
-                }
-                KeyCode::Left | KeyCode::Char('h') => self.activate_setting(-1),
-                _ => {}
-            },
-            Focus::Main => match code {
-                KeyCode::Char('q') => self.quit = true,
-                KeyCode::Esc => {
-                    if !self.query.is_empty() {
-                        self.query.clear();
-                        self.refilter();
-                    } else if self.view != View::Library {
-                        self.set_view(View::Library);
-                    } else {
-                        self.quit = true;
-                    }
-                }
-                KeyCode::Char('/') => {
-                    self.focus = Focus::Search;
-                    self.query = "/".into();
-                    self.cmd_state.select(Some(0));
-                }
-                KeyCode::Tab => self.focus = Focus::Search,
-                KeyCode::Char('?') => self.show_help = true,
-                KeyCode::Char('f') => self.do_click(Click::FavoriteKey),
-                KeyCode::Char('o') => self.open_picker(),
-                KeyCode::Char('r') => {
-                    self.pb.repeat = self.pb.repeat.next();
-                    self.save_config();
-                }
-                KeyCode::Char('z') => {
-                    self.pb.shuffle = !self.pb.shuffle;
-                    self.save_config();
-                }
-                KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-                KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
-                KeyCode::PageDown => self.move_selection(10),
-                KeyCode::PageUp => self.move_selection(-10),
-                KeyCode::Home | KeyCode::Char('g') => {
-                    if !self.visible.is_empty() {
-                        self.list_state.select(Some(0));
-                    }
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    if !self.visible.is_empty() {
-                        self.list_state.select(Some(self.visible.len() - 1));
-                    }
-                }
-                KeyCode::Enter => self.play_selected(),
-                KeyCode::Char(' ') => self.toggle_pause(),
-                KeyCode::Char('s') => self.pb.stop(),
-                KeyCode::Char('n') => self.next(false),
-                KeyCode::Char('p') => self.prev(),
-                KeyCode::Right | KeyCode::Char('l') => self.pb.seek_by(5),
-                KeyCode::Left | KeyCode::Char('h') => self.pb.seek_by(-5),
-                KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
-                KeyCode::Char('-') => self.change_volume(-0.05),
-                _ => {}
-            },
+            }
+            KeyCode::Char('/') => self.open_commands(),
+            KeyCode::Tab => self.focus = Focus::Search,
+            KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Char('f') => self.do_click(Click::FavoriteKey),
+            KeyCode::Char('o') => self.open_picker(),
+            KeyCode::Char('r') => {
+                self.pb.repeat = self.pb.repeat.next();
+                self.save_config();
+            }
+            KeyCode::Char('z') => {
+                self.pb.shuffle = !self.pb.shuffle;
+                self.save_config();
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.lib.move_selection(1),
+            KeyCode::Up | KeyCode::Char('k') => self.lib.move_selection(-1),
+            KeyCode::PageDown => self.lib.move_selection(10),
+            KeyCode::PageUp => self.lib.move_selection(-10),
+            KeyCode::Home | KeyCode::Char('g') => self.lib.select_first(),
+            KeyCode::End | KeyCode::Char('G') => self.lib.select_last(),
+            KeyCode::Enter => self.play_selected(),
+            KeyCode::Char(' ') => self.toggle_pause(),
+            KeyCode::Char('s') => self.pb.stop(),
+            KeyCode::Char('n') => self.next(false),
+            KeyCode::Char('p') => self.prev(),
+            KeyCode::Right | KeyCode::Char('l') => self.pb.seek_by(5),
+            KeyCode::Left | KeyCode::Char('h') => self.pb.seek_by(-5),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
+            KeyCode::Char('-') => self.change_volume(-0.05),
+            _ => {}
         }
     }
 
@@ -879,7 +591,7 @@ impl App {
         let now_h: u16 = if show_now { 3 } else { 0 };
         let main_h: u16 = if self.is_slash_mode() {
             9
-        } else if self.view == View::Settings {
+        } else if self.lib.view == View::Settings {
             9
         } else {
             area.height
@@ -908,7 +620,7 @@ impl App {
         self.draw_search(f, &mut hits, col(search));
         if self.is_slash_mode() {
             self.draw_commands(f, &mut hits, col(main));
-        } else if self.view == View::Settings {
+        } else if self.lib.view == View::Settings {
             self.draw_settings(f, &mut hits, col(main));
         } else {
             self.draw_list(f, &mut hits, col(main));
@@ -960,7 +672,7 @@ impl App {
         let inner = block.inner(area);
         f.render_widget(block, area);
 
-        let (hint, click) = if !self.query.is_empty() || self.view != View::Library {
+        let (hint, click) = if !self.query.is_empty() || self.lib.view != View::Library {
             (s.btn_clear, Click::ClearSearch)
         } else {
             (s.btn_commands, Click::OpenCommands)
@@ -1014,20 +726,20 @@ impl App {
                 .block(block)
                 .highlight_style(Style::new().bg(ACCENT).fg(Color::White).add_modifier(Modifier::BOLD)),
             area,
-            &mut self.cmd_state,
+            &mut self.palette.state,
         );
-        hits.commands_offset = self.cmd_state.offset();
+        hits.commands_offset = self.palette.state.offset();
     }
 
     fn draw_list(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
-        let title = match self.view {
+        let title = match self.lib.view {
             View::Library => s.view_library,
             View::Favorites => s.view_favorites,
             View::History => s.view_history,
             View::Settings => s.settings_title,
         };
-        let count = format!(" {} ", self.visible.len());
+        let count = format!(" {} ", self.lib.visible.len());
         let border = if self.focus == Focus::Main { Color::Gray } else { Color::DarkGray };
         let mut block = Block::default()
             .borders(Borders::ALL)
@@ -1035,16 +747,16 @@ impl App {
             .border_style(border)
             .title(Line::from(title).bold())
             .title(Line::from(count).fg(TEAL).right_aligned());
-        if self.view != View::Library {
+        if self.lib.view != View::Library {
             block = block.title_bottom(Line::from(s.list_back_hint).dark_gray().right_aligned());
         }
         hits.list = block.inner(area);
 
-        if self.visible.is_empty() {
-            let msg = match self.view {
+        if self.lib.visible.is_empty() {
+            let msg = match self.lib.view {
                 View::Favorites => s.empty_favorites,
                 View::History => s.empty_history,
-                _ if self.songs.is_empty() => s.empty_folder,
+                _ if self.lib.songs.is_empty() => s.empty_folder,
                 _ => s.empty_search,
             };
             f.render_widget(
@@ -1056,12 +768,13 @@ impl App {
 
         let inner_w = area.width.saturating_sub(2) as usize;
         let items: Vec<ListItem> = self
+            .lib
             .visible
             .iter()
             .map(|&i| {
-                let s = &self.songs[i];
+                let s = &self.lib.songs[i];
                 let playing = self.pb.current() == Some(i);
-                let fav = self.favorites.contains(&s.path);
+                let fav = self.lib.favorites.contains(&s.path);
                 let lead = match (playing, fav) {
                     (true, _) => Span::styled("▶ ", Style::new().fg(ACCENT)),
                     (false, true) => Span::styled("★ ", Style::new().fg(AMBER)),
@@ -1090,9 +803,9 @@ impl App {
                 .block(block)
                 .highlight_style(Style::new().bg(ACCENT).fg(Color::White).add_modifier(Modifier::BOLD)),
             area,
-            &mut self.list_state,
+            &mut self.lib.list_state,
         );
-        hits.list_offset = self.list_state.offset();
+        hits.list_offset = self.lib.list_state.offset();
     }
 
     fn draw_settings(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
@@ -1114,12 +827,12 @@ impl App {
         .areas(inner);
 
         // Tabs
-        let t0 = if self.settings_tab == 0 {
+        let t0 = if self.settings.tab == 0 {
             Span::styled(s.tab_playback, Style::new().fg(TEAL).bold().underlined())
         } else {
             Span::styled(s.tab_playback, Style::new().dark_gray())
         };
-        let t1 = if self.settings_tab == 1 {
+        let t1 = if self.settings.tab == 1 {
             Span::styled(s.tab_library, Style::new().fg(TEAL).bold().underlined())
         } else {
             Span::styled(s.tab_library, Style::new().dark_gray())
@@ -1140,7 +853,7 @@ impl App {
             .as_ref()
             .map(|d| d.to_string_lossy().to_string())
             .unwrap_or_else(|| s.none.into());
-        let rows: Vec<(&str, String)> = if self.settings_tab == 0 {
+        let rows: Vec<(&str, String)> = if self.settings.tab == 0 {
             vec![
                 (s.set_repeat, self.pb.repeat.label(s).into()),
                 (s.set_shuffle, if self.pb.shuffle { s.on } else { s.off }.into()),
@@ -1150,8 +863,8 @@ impl App {
         } else {
             vec![
                 (s.set_folder, dir_str),
-                (s.set_clear_hist, format!("{} {}", self.history_paths.len(), s.tracks_suffix)),
-                (s.set_clear_fav, format!("{} {}", self.favorites.len(), s.tracks_suffix)),
+                (s.set_clear_hist, format!("{} {}", self.lib.history.len(), s.tracks_suffix)),
+                (s.set_clear_fav, format!("{} {}", self.lib.favorites.len(), s.tracks_suffix)),
             ]
         };
 
@@ -1161,7 +874,7 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(idx, (k, v))| {
-                let sel = idx == self.settings_row;
+                let sel = idx == self.settings.row;
                 let kw = display_width(k);
                 let max_v = w.saturating_sub(kw + 4);
                 let val: String = if display_width(&v) > max_v && max_v > 1 {
@@ -1218,7 +931,7 @@ impl App {
 
         let [top, bar] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
         let playing = !self.pb.is_paused();
-        let fav = self.favorites.contains(&self.songs[i].path);
+        let fav = self.lib.favorites.contains(&self.lib.songs[i].path);
 
         // Right-side compact clickable transport icons + volume.
         let controls: [(&str, Click, Color); 4] = [
@@ -1230,8 +943,8 @@ impl App {
         let vol_str = format!("  {:>3}%", (self.pb.volume() * 100.0).round() as u32);
         let ctrl_w: u16 = 12 + vol_str.len() as u16;
         let title_w = top.width.saturating_sub(ctrl_w + 1) as usize;
-        let mut title: String = self.songs[i].title.chars().take(title_w.saturating_sub(2)).collect();
-        if self.songs[i].title.chars().count() > title_w.saturating_sub(2) && title_w > 3 {
+        let mut title: String = self.lib.songs[i].title.chars().take(title_w.saturating_sub(2)).collect();
+        if self.lib.songs[i].title.chars().count() > title_w.saturating_sub(2) && title_w > 3 {
             title.pop();
             title.push('…');
         }

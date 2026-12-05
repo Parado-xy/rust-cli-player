@@ -205,8 +205,10 @@ mod tests {
         let text: String = (0..50).map(|i| format!("hist=/m/{i}.mp3\n")).collect();
         let c = Config::parse(&text);
         assert_eq!(c.history.len(), HISTORY_LIMIT);
-        let mut big = Config::default();
-        big.history = (0..50).map(|i| PathBuf::from(format!("/m/{i}.mp3"))).collect();
+        let big = Config {
+            history: (0..50).map(|i| PathBuf::from(format!("/m/{i}.mp3"))).collect(),
+            ..Config::default()
+        };
         assert_eq!(big.serialize().matches("hist=").count(), HISTORY_LIMIT);
     }
 

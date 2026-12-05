@@ -333,9 +333,7 @@ mod tests {
         assert_eq!(p.tick(&ALL, &path_of), None);
         // Finish the track through the controller's own backend.
         p.backend = {
-            let mut f = FakeAudio::default();
-            f.finished = true;
-            Box::new(f)
+            Box::new(FakeAudio { finished: true, ..FakeAudio::default() })
         };
         assert_eq!(p.tick(&ALL, &path_of), Some(Step::Played(1)));
     }

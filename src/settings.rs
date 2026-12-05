@@ -87,8 +87,7 @@ mod tests {
 
     #[test]
     fn switching_tab_resets_the_row() {
-        let mut s = SettingsPanel::default();
-        s.row = 3;
+        let mut s = SettingsPanel { row: 3, ..SettingsPanel::default() };
         s.toggle_tab();
         assert_eq!((s.tab, s.row), (1, 0));
         s.toggle_tab();
@@ -138,8 +137,7 @@ mod tests {
 
     #[test]
     fn direction_flips_volume_and_language() {
-        let mut s = SettingsPanel::default();
-        s.row = 2;
+        let mut s = SettingsPanel { row: 2, ..SettingsPanel::default() };
         assert_eq!(s.action(-1), Some(SettingAction::Volume(-0.05)));
         s.row = 3;
         assert_eq!(s.action(-1), Some(SettingAction::Language(-1)));

@@ -15,10 +15,14 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph},
     DefaultTerminal, Frame,
 };
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+mod audio;
+mod playback;
+
+use audio::{AudioBackend, RodioAdapter};
+use playback::{Playback, Repeat, Step};
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -39,28 +43,7 @@ struct Cli {
 
 // ───────────── config (plain text key=value) ─────────────
 
-#[derive(Clone, Copy, PartialEq)]
-enum Repeat {
-    Off,
-    All,
-    One,
-}
-
 impl Repeat {
-    fn next(self) -> Self {
-        match self {
-            Repeat::Off => Repeat::All,
-            Repeat::All => Repeat::One,
-            Repeat::One => Repeat::Off,
-        }
-    }
-    fn key(self) -> &'static str {
-        match self {
-            Repeat::Off => "off",
-            Repeat::All => "all",
-            Repeat::One => "one",
-        }
-    }
     fn label(self, s: &Strings) -> &'static str {
         match self {
             Repeat::Off => s.repeat_off,
@@ -737,6 +720,21 @@ enum Click {
     SettingsTab(usize),
 }
 
+/// A message for the user, kept untranslated so it follows the language setting.
+enum Notice {
+    OpenFolder(String),
+    Play(String),
+}
+
+impl Notice {
+    fn text(&self, s: &Strings) -> String {
+        match self {
+            Notice::OpenFolder(e) => format!("{}: {e}", s.err_open_folder),
+            Notice::Play(e) => format!("{}: {e}", s.err_play),
+        }
+    }
+}
+
 struct App {
     songs: Vec<Song>,
     visible: Vec<usize>, // indices into `songs`
@@ -745,23 +743,15 @@ struct App {
     view: View,
     focus: Focus,
     query: String,
-    current: Option<usize>,
-    total: Option<Duration>,
-    volume: f32,
-    repeat: Repeat,
-    shuffle: bool,
+    pb: Playback,
     lang: Lang,
     favorites: HashSet<PathBuf>,
     history_paths: Vec<PathBuf>,
-    session_history: Vec<usize>,
     settings_tab: usize,
     settings_row: usize,
-    rng: u64,
-    message: Option<String>,
+    message: Option<Notice>,
     show_help: bool,
     quit: bool,
-    player: Player,
-    device: MixerDeviceSink,
     dir: Option<PathBuf>,
     picker: Option<Picker>,
     // mouse hit areas
@@ -782,10 +772,11 @@ fn contains(r: Rect, x: u16, y: u16) -> bool {
 }
 
 impl App {
-    fn new(dir: Option<PathBuf>, cfg: Config) -> Result<Self, Box<dyn std::error::Error>> {
-        let device = DeviceSinkBuilder::open_default_sink()?;
-        let player = Player::connect_new(device.mixer());
-        player.set_volume(cfg.volume);
+    fn new(
+        dir: Option<PathBuf>,
+        cfg: Config,
+        backend: Box<dyn AudioBackend>,
+    ) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         let mut app = App {
             songs: vec![],
@@ -795,23 +786,15 @@ impl App {
             view: View::Library,
             focus: Focus::Main,
             query: String::new(),
-            current: None,
-            total: None,
-            volume: cfg.volume,
-            repeat: cfg.repeat,
-            shuffle: cfg.shuffle,
+            pb: Playback::new(backend, cfg.volume, cfg.repeat, cfg.shuffle, seed),
             lang: cfg.lang,
             favorites: cfg.favorites.into_iter().collect(),
             history_paths: cfg.history,
-            session_history: vec![],
             settings_tab: 0,
             settings_row: 0,
-            rng: seed | 1,
             message: None,
             show_help: false,
             quit: false,
-            player,
-            device,
             dir: None,
             picker: None,
             list_rect: Rect::default(),
@@ -826,7 +809,7 @@ impl App {
             Some(d) => app.load_dir(d),
             None => app.open_picker(),
         }
-        Ok(app)
+        app
     }
 
     fn save_config(&self) {
@@ -834,9 +817,9 @@ impl App {
         favs.sort();
         Config {
             dir: self.dir.clone(),
-            volume: self.volume,
-            repeat: self.repeat,
-            shuffle: self.shuffle,
+            volume: self.pb.volume(),
+            repeat: self.pb.repeat,
+            shuffle: self.pb.shuffle,
             lang: self.lang,
             favorites: favs,
             history: self.history_paths.clone(),
@@ -844,27 +827,20 @@ impl App {
         .save();
     }
 
-    fn rand(&mut self, n: usize) -> usize {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        (self.rng % n as u64) as usize
-    }
-
     fn load_dir(&mut self, dir: PathBuf) {
         match scan(&dir) {
             Ok(songs) => {
-                self.stop();
+                self.pb.stop();
                 self.songs = songs;
                 self.query.clear();
-                self.session_history.clear();
+                self.pb.clear_skip_back();
                 self.dir = Some(dir);
                 self.view = View::Library;
                 self.message = None;
                 self.refilter();
                 self.save_config();
             }
-            Err(e) => self.message = Some(format!("{}: {e}", self.lang.strings().err_open_folder)),
+            Err(e) => self.message = Some(Notice::OpenFolder(e.to_string())),
         }
     }
 
@@ -966,39 +942,37 @@ impl App {
         }
     }
 
-    fn play_song(&mut self, song_idx: usize) {
-        let song = &self.songs[song_idx];
-        let result = File::open(&song.path)
-            .map_err(|e| e.to_string())
-            .and_then(|f| Decoder::try_from(f).map_err(|e| e.to_string()));
-        match result {
-            Ok(source) => {
-                self.player.stop();
-                self.player = Player::connect_new(self.device.mixer());
-                self.player.set_volume(self.volume);
-                self.total = source.total_duration();
-                self.player.append(source);
-                self.current = Some(song_idx);
+    /// Apply the outcome of a playback call to the UI: selection, history, notice.
+    fn apply_step(&mut self, step: Step) {
+        match step {
+            Step::Played(id) => {
                 self.message = None;
-                let path = self.songs[song_idx].path.clone();
+                self.select_track(id);
+                let path = self.songs[id].path.clone();
                 self.history_paths.retain(|p| p != &path);
                 self.history_paths.insert(0, path);
                 self.history_paths.truncate(30);
                 self.save_config();
             }
-            Err(e) => self.message = Some(format!("{}: {e}", self.lang.strings().err_play)),
+            Step::Failed(id, e) => {
+                self.select_track(id);
+                self.message = Some(Notice::Play(e));
+            }
+            Step::Restarted | Step::Stopped | Step::Idle => {}
+        }
+    }
+
+    fn select_track(&mut self, id: usize) {
+        if let Some(p) = self.visible.iter().position(|&i| i == id) {
+            self.list_state.select(Some(p));
         }
     }
 
     fn select_and_play(&mut self, pos: usize) {
-        if let Some(&idx) = self.visible.get(pos) {
-            if let Some(cur) = self.current {
-                if cur != idx {
-                    self.session_history.push(cur);
-                }
-            }
-            self.list_state.select(Some(pos));
-            self.play_song(idx);
+        if let Some(&id) = self.visible.get(pos) {
+            let songs = &self.songs;
+            let step = self.pb.start(id, &|i| songs[i].path.clone());
+            self.apply_step(step);
         }
     }
 
@@ -1009,77 +983,20 @@ impl App {
     }
 
     fn next(&mut self, auto: bool) {
-        if self.visible.is_empty() {
-            return;
-        }
-        let len = self.visible.len();
-        let pos = self.current.and_then(|c| self.visible.iter().position(|&i| i == c));
-        if auto && self.repeat == Repeat::One {
-            if let Some(p) = pos {
-                self.select_and_play(p);
-                return;
-            }
-        }
-        let target = if self.shuffle && len > 1 {
-            let mut t = self.rand(len);
-            while Some(t) == pos {
-                t = self.rand(len);
-            }
-            Some(t)
-        } else {
-            match pos {
-                Some(p) if p + 1 < len => Some(p + 1),
-                Some(_) if auto && self.repeat == Repeat::Off => None,
-                Some(_) => Some(0),
-                None => Some(0),
-            }
-        };
-        match target {
-            Some(t) => self.select_and_play(t),
-            None => self.stop(),
-        }
+        let songs = &self.songs;
+        let step = self.pb.next(auto, &self.visible, &|i| songs[i].path.clone());
+        self.apply_step(step);
     }
 
     fn prev(&mut self) {
-        if self.current.is_some() && self.player.get_pos() > Duration::from_secs(3) {
-            let _ = self.player.try_seek(Duration::ZERO);
-            return;
-        }
-        if let Some(idx) = self.session_history.pop() {
-            if let Some(p) = self.visible.iter().position(|&i| i == idx) {
-                self.list_state.select(Some(p));
-            }
-            self.play_song(idx);
-            return;
-        }
-        if self.visible.is_empty() {
-            return;
-        }
-        let len = self.visible.len() as isize;
-        let pos = self
-            .current
-            .and_then(|c| self.visible.iter().position(|&i| i == c))
-            .unwrap_or(0) as isize;
-        let t = (pos - 1).rem_euclid(len) as usize;
-        self.list_state.select(Some(t));
-        self.play_song(self.visible[t]);
-    }
-
-    fn stop(&mut self) {
-        self.player.stop();
-        self.player = Player::connect_new(self.device.mixer());
-        self.player.set_volume(self.volume);
-        self.current = None;
-        self.total = None;
+        let songs = &self.songs;
+        let step = self.pb.prev(&self.visible, &|i| songs[i].path.clone());
+        self.apply_step(step);
     }
 
     fn toggle_pause(&mut self) {
-        if self.current.is_none() {
+        if !self.pb.toggle_pause() {
             self.play_selected();
-        } else if self.player.is_paused() {
-            self.player.play();
-        } else {
-            self.player.pause();
         }
     }
 
@@ -1096,22 +1013,14 @@ impl App {
     }
 
     fn change_volume(&mut self, delta: f32) {
-        self.volume = (self.volume + delta).clamp(0.0, 1.0);
-        self.player.set_volume(self.volume);
+        self.pb.change_volume(delta);
         self.save_config();
     }
 
-    fn seek(&mut self, secs: i64) {
-        if self.current.is_none() {
-            return;
-        }
-        let pos = self.player.get_pos().as_secs() as i64 + secs;
-        let _ = self.player.try_seek(Duration::from_secs(pos.max(0) as u64));
-    }
-
     fn tick(&mut self) {
-        if self.current.is_some() && self.player.empty() {
-            self.next(true);
+        let songs = &self.songs;
+        if let Some(step) = self.pb.tick(&self.visible, &|i| songs[i].path.clone()) {
+            self.apply_step(step);
         }
     }
 
@@ -1122,11 +1031,11 @@ impl App {
     fn activate_setting(&mut self, delta: isize) {
         match (self.settings_tab, self.settings_row) {
             (0, 0) => {
-                self.repeat = self.repeat.next();
+                self.pb.repeat = self.pb.repeat.next();
                 self.save_config();
             }
             (0, 1) => {
-                self.shuffle = !self.shuffle;
+                self.pb.shuffle = !self.pb.shuffle;
                 self.save_config();
             }
             (0, 2) => {
@@ -1169,13 +1078,13 @@ impl App {
             Click::Prev => self.prev(),
             Click::PlayPause => self.toggle_pause(),
             Click::Next => self.next(false),
-            Click::StarCurrent => self.toggle_favorite(self.current),
+            Click::StarCurrent => self.toggle_favorite(self.pb.current()),
             Click::FavoriteKey => {
                 let target = self
                     .list_state
                     .selected()
                     .and_then(|s| self.visible.get(s).copied())
-                    .or(self.current);
+                    .or(self.pb.current());
                 self.toggle_favorite(target);
             }
             Click::HelpKey => self.show_help = !self.show_help,
@@ -1225,10 +1134,8 @@ impl App {
                         self.run_command(item.cmd);
                     }
                 } else if contains(self.gauge_rect, x, y) {
-                    if let Some(t) = self.total {
-                        let frac = (x - self.gauge_rect.x) as f64 / self.gauge_rect.width.max(1) as f64;
-                        let _ = self.player.try_seek(t.mul_f64(frac.clamp(0.0, 1.0)));
-                    }
+                    let frac = (x - self.gauge_rect.x) as f64 / self.gauge_rect.width.max(1) as f64;
+                    self.pb.seek_fraction(frac);
                 } else if self.view == View::Settings && contains(self.settings_rows_rect, x, y) {
                     let row = (y - self.settings_rows_rect.y) as usize;
                     if row < self.settings_row_count() {
@@ -1435,11 +1342,11 @@ impl App {
                 KeyCode::Char('f') => self.do_click(Click::FavoriteKey),
                 KeyCode::Char('o') => self.open_picker(),
                 KeyCode::Char('r') => {
-                    self.repeat = self.repeat.next();
+                    self.pb.repeat = self.pb.repeat.next();
                     self.save_config();
                 }
                 KeyCode::Char('z') => {
-                    self.shuffle = !self.shuffle;
+                    self.pb.shuffle = !self.pb.shuffle;
                     self.save_config();
                 }
                 KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
@@ -1458,11 +1365,11 @@ impl App {
                 }
                 KeyCode::Enter => self.play_selected(),
                 KeyCode::Char(' ') => self.toggle_pause(),
-                KeyCode::Char('s') => self.stop(),
+                KeyCode::Char('s') => self.pb.stop(),
                 KeyCode::Char('n') => self.next(false),
                 KeyCode::Char('p') => self.prev(),
-                KeyCode::Right | KeyCode::Char('l') => self.seek(5),
-                KeyCode::Left | KeyCode::Char('h') => self.seek(-5),
+                KeyCode::Right | KeyCode::Char('l') => self.pb.seek_by(5),
+                KeyCode::Left | KeyCode::Char('h') => self.pb.seek_by(-5),
                 KeyCode::Char('+') | KeyCode::Char('=') => self.change_volume(0.05),
                 KeyCode::Char('-') => self.change_volume(-0.05),
                 _ => {}
@@ -1488,7 +1395,7 @@ impl App {
         };
 
         let show_banner = area.height >= 22;
-        let show_now = self.current.is_some() || self.message.is_some();
+        let show_now = self.pb.current().is_some() || self.message.is_some();
         let banner_h: u16 = if show_banner { 7 } else { 0 };
         let now_h: u16 = if show_now { 3 } else { 0 };
         let main_h: u16 = if self.is_slash_mode() {
@@ -1672,7 +1579,7 @@ impl App {
             .iter()
             .map(|&i| {
                 let s = &self.songs[i];
-                let playing = self.current == Some(i);
+                let playing = self.pb.current() == Some(i);
                 let fav = self.favorites.contains(&s.path);
                 let lead = match (playing, fav) {
                     (true, _) => Span::styled("▶ ", Style::new().fg(ACCENT)),
@@ -1753,9 +1660,9 @@ impl App {
             .unwrap_or_else(|| s.none.into());
         let rows: Vec<(&str, String)> = if self.settings_tab == 0 {
             vec![
-                (s.set_repeat, self.repeat.label(s).into()),
-                (s.set_shuffle, if self.shuffle { s.on } else { s.off }.into()),
-                (s.set_volume, format!("{}%", (self.volume * 100.0).round() as u32)),
+                (s.set_repeat, self.pb.repeat.label(s).into()),
+                (s.set_shuffle, if self.pb.shuffle { s.on } else { s.off }.into()),
+                (s.set_volume, format!("{}%", (self.pb.volume() * 100.0).round() as u32)),
                 (s.set_language, format!("‹ {} ›", self.lang.display_name())),
             ]
         } else {
@@ -1821,13 +1728,14 @@ impl App {
         }
 
         if let Some(msg) = &self.message {
-            f.render_widget(Paragraph::new(msg.clone().red()), inner);
+            let text = msg.text(self.lang.strings());
+            f.render_widget(Paragraph::new(text.red()), inner);
             return;
         }
-        let Some(i) = self.current else { return };
+        let Some(i) = self.pb.current() else { return };
 
         let [top, bar] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
-        let playing = !self.player.is_paused();
+        let playing = !self.pb.is_paused();
         let fav = self.favorites.contains(&self.songs[i].path);
 
         // Right-side compact clickable transport icons + volume.
@@ -1837,7 +1745,7 @@ impl App {
             ("▶|", Click::Next, TEAL),
             (if fav { "★" } else { "☆" }, Click::StarCurrent, if fav { AMBER } else { Color::Gray }),
         ];
-        let vol_str = format!("  {:>3}%", (self.volume * 100.0).round() as u32);
+        let vol_str = format!("  {:>3}%", (self.pb.volume() * 100.0).round() as u32);
         let ctrl_w: u16 = 12 + vol_str.len() as u16;
         let title_w = top.width.saturating_sub(ctrl_w + 1) as usize;
         let mut title: String = self.songs[i].title.chars().take(title_w.saturating_sub(2)).collect();
@@ -1867,13 +1775,14 @@ impl App {
             Rect { x: top.x + top.width.saturating_sub(ctrl_w), width: ctrl_w, ..top },
         );
 
-        let pos = self.player.get_pos();
+        let pos = self.pb.position();
         let ratio = self
-            .total
+            .pb
+            .total()
             .filter(|t| !t.is_zero())
             .map(|t| (pos.as_secs_f64() / t.as_secs_f64()).clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let label = match self.total {
+        let label = match self.pb.total() {
             Some(t) => format!("{} / {}", fmt_time(pos), fmt_time(t)),
             None => fmt_time(pos),
         };
@@ -2046,7 +1955,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(d) => return Err(format!("Not a directory: {}", d.display()).into()),
         None => cfg.dir.clone(),
     };
-    let mut app = App::new(dir, cfg)?;
+    let backend = RodioAdapter::open(cfg.volume)?;
+    let mut app = App::new(dir, cfg, Box::new(backend));
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let result = run(&mut terminal, &mut app);

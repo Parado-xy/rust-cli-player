@@ -3,10 +3,19 @@ name = "rust-cli-player"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "rust-cli-player"
+path = "src/main.rs"
 
+[[bin]]
+name = "rclip"
+path = "src/bin/rclip.rs"
+
+[[bin]]
+name = "musicbox-tui"
+path = "src/bin/musicbox-tui.rs"
 
 [dependencies]
-clap = { version = "4.0", features = ["derive"] }
-rodio = "0.15.0"
-colored = "2.0.0"
-ctrlc = "3.2.0"
+clap = { version = "4.6", features = ["derive"] }
+rodio = "0.23.0"
+ratatui = "0.30"

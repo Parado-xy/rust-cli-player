@@ -1,0 +1,266 @@
+//! Persisted settings: a plain `key=value` file behind a `ConfigStore` seam.
+
+use crate::{i18n::Lang, playback::Repeat};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const HISTORY_LIMIT: usize = 30;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub dir: Option<PathBuf>,
+    pub volume: f32,
+    pub repeat: Repeat,
+    pub shuffle: bool,
+    pub lang: Lang,
+    pub favorites: Vec<PathBuf>,
+    pub history: Vec<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            volume: 1.0,
+            repeat: Repeat::All,
+            shuffle: false,
+            lang: Lang::En,
+            favorites: vec![],
+            history: vec![],
+        }
+    }
+}
+
+impl Config {
+    /// Parse a config file's text. Unknown keys and malformed lines are ignored.
+    pub fn parse(text: &str) -> Self {
+        let mut c = Config::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim() {
+                "dir" if !v.is_empty() => c.dir = Some(PathBuf::from(v)),
+                "volume" => c.volume = v.parse().unwrap_or(1.0f32).clamp(0.0, 1.0),
+                "repeat" => {
+                    c.repeat = match v.to_ascii_lowercase().as_str() {
+                        "off" => Repeat::Off,
+                        "one" => Repeat::One,
+                        _ => Repeat::All,
+                    }
+                }
+                "shuffle" => c.shuffle = v == "true",
+                "lang" => c.lang = Lang::from_code(v),
+                "fav" if !v.is_empty() => c.favorites.push(PathBuf::from(v)),
+                "hist" if !v.is_empty() => c.history.push(PathBuf::from(v)),
+                _ => {}
+            }
+        }
+        c.history.truncate(HISTORY_LIMIT);
+        c
+    }
+
+    /// The file text for this config: favorites sorted, history capped.
+    pub fn serialize(&self) -> String {
+        let mut s = String::new();
+        if let Some(d) = &self.dir {
+            s.push_str(&format!("dir={}\n", d.display()));
+        }
+        s.push_str(&format!("volume={:.2}\n", self.volume));
+        s.push_str(&format!("repeat={}\n", self.repeat.key()));
+        s.push_str(&format!("shuffle={}\n", self.shuffle));
+        s.push_str(&format!("lang={}\n", self.lang.code()));
+        let mut favs = self.favorites.clone();
+        favs.sort();
+        for f in &favs {
+            s.push_str(&format!("fav={}\n", f.display()));
+        }
+        for h in self.history.iter().take(HISTORY_LIMIT) {
+            s.push_str(&format!("hist={}\n", h.display()));
+        }
+        s
+    }
+}
+
+/// Where settings live. Loading never fails: a missing or broken store yields defaults.
+pub trait ConfigStore {
+    fn load(&self) -> Config;
+    fn save(&self, config: &Config);
+}
+
+/// Production adapter (and temp-dir tests): one file on disk.
+pub struct FileConfigStore {
+    path: PathBuf,
+}
+
+impl FileConfigStore {
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// `$XDG_CONFIG_HOME/musicbox/config`, else `$HOME/.config/musicbox/config`.
+    pub fn default_path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join("musicbox").join("config"))
+    }
+}
+
+impl ConfigStore for FileConfigStore {
+    fn load(&self) -> Config {
+        let mut c = fs::read_to_string(&self.path)
+            .map(|t| Config::parse(&t))
+            .unwrap_or_default();
+        // A remembered folder that no longer exists is forgotten.
+        c.dir = c.dir.filter(|p| Path::is_dir(p));
+        c
+    }
+
+    fn save(&self, config: &Config) {
+        if let Some(parent) = self.path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        // Write beside the target, then rename, so a crash never leaves a half-written file.
+        let tmp = self.path.with_extension("tmp");
+        if fs::write(&tmp, config.serialize()).is_ok() {
+            let _ = fs::rename(&tmp, &self.path);
+        }
+    }
+}
+
+/// A store that remembers nothing on disk: for tests and for running without a home directory.
+pub struct MemoryConfigStore {
+    saved: std::cell::RefCell<Config>,
+}
+
+impl MemoryConfigStore {
+    pub fn new(initial: Config) -> Self {
+        Self { saved: std::cell::RefCell::new(initial) }
+    }
+
+    #[cfg(test)]
+    pub fn saved(&self) -> Config {
+        self.saved.borrow().clone()
+    }
+}
+
+impl ConfigStore for MemoryConfigStore {
+    fn load(&self) -> Config {
+        self.saved.borrow().clone()
+    }
+
+    fn save(&self, config: &Config) {
+        *self.saved.borrow_mut() = config.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Config {
+        Config {
+            dir: Some(PathBuf::from("/music")),
+            volume: 0.35,
+            repeat: Repeat::One,
+            shuffle: true,
+            lang: Lang::Zh,
+            favorites: vec![PathBuf::from("/music/b.mp3"), PathBuf::from("/music/a.mp3")],
+            history: vec![PathBuf::from("/music/c.mp3")],
+        }
+    }
+
+    #[test]
+    fn round_trips_every_field() {
+        let mut want = sample();
+        want.favorites.sort(); // serialize writes favorites sorted
+        assert_eq!(Config::parse(&sample().serialize()), want);
+    }
+
+    #[test]
+    fn empty_text_gives_defaults_with_english() {
+        let c = Config::parse("");
+        assert_eq!(c, Config::default());
+        assert_eq!(c.lang, Lang::En);
+    }
+
+    #[test]
+    fn malformed_and_unknown_lines_are_ignored() {
+        let c = Config::parse("garbage\n=\nwho=knows\nvolume=loud\nshuffle=maybe\nlang=klingon\n");
+        assert_eq!(c.volume, 1.0);
+        assert!(!c.shuffle);
+        assert_eq!(c.lang, Lang::En);
+    }
+
+    #[test]
+    fn volume_is_clamped() {
+        assert_eq!(Config::parse("volume=7").volume, 1.0);
+        assert_eq!(Config::parse("volume=-2").volume, 0.0);
+    }
+
+    #[test]
+    fn history_is_capped_on_parse_and_serialize() {
+        let text: String = (0..50).map(|i| format!("hist=/m/{i}.mp3\n")).collect();
+        let c = Config::parse(&text);
+        assert_eq!(c.history.len(), HISTORY_LIMIT);
+        let big = Config {
+            history: (0..50).map(|i| PathBuf::from(format!("/m/{i}.mp3"))).collect(),
+            ..Config::default()
+        };
+        assert_eq!(big.serialize().matches("hist=").count(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn each_language_survives_a_round_trip() {
+        for lang in [Lang::En, Lang::Fr, Lang::Es, Lang::Zh] {
+            let c = Config { lang, ..Config::default() };
+            assert_eq!(Config::parse(&c.serialize()).lang, lang);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("musicbox-test-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn file_store_saves_and_loads_and_leaves_no_temp_file() {
+        let dir = temp_dir("file");
+        let store = FileConfigStore::at(dir.join("nested").join("config"));
+        let cfg = Config { dir: Some(dir.clone()), ..sample() };
+        store.save(&cfg);
+        let loaded = store.load();
+        assert_eq!(loaded.dir, Some(dir.clone()));
+        assert_eq!(loaded.lang, Lang::Zh);
+        assert!(!dir.join("nested").join("config.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_store_missing_file_gives_defaults() {
+        let dir = temp_dir("missing");
+        assert_eq!(FileConfigStore::at(dir.join("nope")).load(), Config::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_store_forgets_a_vanished_music_folder() {
+        let dir = temp_dir("gone");
+        let store = FileConfigStore::at(dir.join("config"));
+        store.save(&Config { dir: Some(dir.join("deleted")), ..Config::default() });
+        assert_eq!(store.load().dir, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_store_round_trips() {
+        let store = MemoryConfigStore::new(Config::default());
+        store.save(&sample());
+        assert_eq!(store.saved(), sample());
+        assert_eq!(store.load(), sample());
+    }
+}

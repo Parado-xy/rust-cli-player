@@ -54,13 +54,423 @@ impl Repeat {
             Repeat::One => Repeat::Off,
         }
     }
-    fn label(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
-            Repeat::Off => "OFF",
-            Repeat::All => "ALL",
-            Repeat::One => "ONE",
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
         }
     }
+    fn label(self, s: &Strings) -> &'static str {
+        match self {
+            Repeat::Off => s.repeat_off,
+            Repeat::All => s.repeat_all,
+            Repeat::One => s.repeat_one,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lang {
+    En,
+    Fr,
+    Es,
+    Zh,
+}
+
+impl Lang {
+    fn next(self) -> Self {
+        match self {
+            Lang::En => Lang::Fr,
+            Lang::Fr => Lang::Es,
+            Lang::Es => Lang::Zh,
+            Lang::Zh => Lang::En,
+        }
+    }
+    fn prev(self) -> Self {
+        match self {
+            Lang::En => Lang::Zh,
+            Lang::Fr => Lang::En,
+            Lang::Es => Lang::Fr,
+            Lang::Zh => Lang::Es,
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Fr => "fr",
+            Lang::Es => "es",
+            Lang::Zh => "zh",
+        }
+    }
+    fn from_code(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fr" => Lang::Fr,
+            "es" => Lang::Es,
+            "zh" => Lang::Zh,
+            _ => Lang::En,
+        }
+    }
+    fn display_name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Fr => "Français",
+            Lang::Es => "Español",
+            Lang::Zh => "中文 (Mandarin)",
+        }
+    }
+    fn strings(self) -> &'static Strings {
+        match self {
+            Lang::En => &EN,
+            Lang::Fr => &FR,
+            Lang::Es => &ES,
+            Lang::Zh => &ZH,
+        }
+    }
+}
+
+struct Strings {
+    search_placeholder: &'static str,
+    btn_clear: &'static str,
+    btn_commands: &'static str,
+    tag_settings: &'static str,
+    tag_favorites: &'static str,
+    tag_history: &'static str,
+    tag_cmd: &'static str,
+    cmd_settings: &'static str,
+    cmd_favorites: &'static str,
+    cmd_history: &'static str,
+    cmd_library: &'static str,
+    cmd_folder: &'static str,
+    cmd_clear: &'static str,
+    cmd_help: &'static str,
+    view_library: &'static str,
+    view_favorites: &'static str,
+    view_history: &'static str,
+    list_back_hint: &'static str,
+    empty_favorites: &'static str,
+    empty_history: &'static str,
+    empty_folder: &'static str,
+    empty_search: &'static str,
+    settings_title: &'static str,
+    settings_hint: &'static str,
+    tab_playback: &'static str,
+    tab_library: &'static str,
+    btn_back: &'static str,
+    set_repeat: &'static str,
+    set_shuffle: &'static str,
+    set_volume: &'static str,
+    set_language: &'static str,
+    set_folder: &'static str,
+    set_clear_hist: &'static str,
+    set_clear_fav: &'static str,
+    repeat_off: &'static str,
+    repeat_all: &'static str,
+    repeat_one: &'static str,
+    on: &'static str,
+    off: &'static str,
+    none: &'static str,
+    tracks_suffix: &'static str,
+    foot_commands: &'static str,
+    foot_favorite: &'static str,
+    foot_help: &'static str,
+    foot_quit: &'static str,
+    help_title: &'static str,
+    help_rows: [(&'static str, &'static str); 10],
+    picker_title: &'static str,
+    picker_hint: &'static str,
+    picker_audio_suffix: &'static str,
+    picker_parent: &'static str,
+    picker_select: &'static str,
+    err_open_folder: &'static str,
+    err_play: &'static str,
+}
+
+const EN: Strings = Strings {
+    search_placeholder: "Search songs or type / for commands…",
+    btn_clear: "[× clear]",
+    btn_commands: "[/] Commands",
+    tag_settings: "SETTINGS",
+    tag_favorites: "FAVORITES",
+    tag_history: "HISTORY",
+    tag_cmd: "CMD",
+    cmd_settings: "Playback preferences, language & folder",
+    cmd_favorites: "Starred tracks",
+    cmd_history: "Recently played tracks",
+    cmd_library: "All tracks in current folder",
+    cmd_folder: "Choose music folder",
+    cmd_clear: "Clear search & return to library",
+    cmd_help: "Keybindings & mouse controls",
+    view_library: " Library ",
+    view_favorites: " Favorites ",
+    view_history: " History ",
+    list_back_hint: " Esc back · /library ",
+    empty_favorites: "No favorites yet. Press [f] or click ★ on a song.",
+    empty_history: "No playback history yet.",
+    empty_folder: "No audio files here. Type /folder to choose a folder.",
+    empty_search: "No matching songs.",
+    settings_title: " Settings & Preferences ",
+    settings_hint: " Tab switch · Enter/←→ change · Esc back ",
+    tab_playback: " Playback ",
+    tab_library: " Library ",
+    btn_back: "[← Back]",
+    set_repeat: "Repeat Mode",
+    set_shuffle: "Shuffle",
+    set_volume: "Volume",
+    set_language: "Language",
+    set_folder: "Music Folder",
+    set_clear_hist: "Clear History",
+    set_clear_fav: "Clear Favorites",
+    repeat_off: "OFF",
+    repeat_all: "ALL",
+    repeat_one: "ONE",
+    on: "ON",
+    off: "OFF",
+    none: "None",
+    tracks_suffix: "track(s)",
+    foot_commands: "Commands",
+    foot_favorite: "Favorite",
+    foot_help: "Help",
+    foot_quit: "Quit",
+    help_title: " Help ",
+    help_rows: [
+        ("/ or click bar", "Slash commands (/settings, /favorites, /history, /folder)"),
+        ("Enter / dbl-click", "Play selected track"),
+        ("Space / click ⏸", "Pause or resume"),
+        ("n / p", "Next / previous (p restarts after 3s)"),
+        ("← → / click bar", "Seek -5s / +5s"),
+        ("+ / -", "Volume up / down"),
+        ("f / click ★", "Star / unstar favorite"),
+        ("r / z", "Cycle repeat / toggle shuffle"),
+        ("o", "Open folder picker"),
+        ("Esc / q", "Back / clear / quit"),
+    ],
+    picker_title: " Choose music folder ",
+    picker_hint: " Enter open · ← back · Space select · . hidden · ~ home · Esc cancel ",
+    picker_audio_suffix: "audio file(s) in this folder",
+    picker_parent: "↑ .. (parent folder)",
+    picker_select: "[ ✓ Select this folder ]",
+    err_open_folder: "Cannot open folder",
+    err_play: "Cannot play",
+};
+
+const FR: Strings = Strings {
+    search_placeholder: "Rechercher un titre ou taper / pour les commandes…",
+    btn_clear: "[× effacer]",
+    btn_commands: "[/] Commandes",
+    tag_settings: "PARAMS",
+    tag_favorites: "FAVORIS",
+    tag_history: "HISTO",
+    tag_cmd: "CMD",
+    cmd_settings: "Préférences de lecture, langue & dossier",
+    cmd_favorites: "Titres favoris",
+    cmd_history: "Titres écoutés récemment",
+    cmd_library: "Tous les titres du dossier actuel",
+    cmd_folder: "Choisir le dossier musical",
+    cmd_clear: "Effacer la recherche & retour",
+    cmd_help: "Raccourcis clavier & souris",
+    view_library: " Bibliothèque ",
+    view_favorites: " Favoris ",
+    view_history: " Historique ",
+    list_back_hint: " Esc retour · /library ",
+    empty_favorites: "Aucun favori. Appuyez sur [f] ou cliquez ★ sur un titre.",
+    empty_history: "Aucun historique de lecture.",
+    empty_folder: "Aucun fichier audio ici. Tapez /folder pour choisir.",
+    empty_search: "Aucun titre correspondant.",
+    settings_title: " Paramètres & Préférences ",
+    settings_hint: " Tab onglet · Entrée/←→ changer · Esc retour ",
+    tab_playback: " Lecture ",
+    tab_library: " Bibliothèque ",
+    btn_back: "[← Retour]",
+    set_repeat: "Mode Répétition",
+    set_shuffle: "Aléatoire",
+    set_volume: "Volume",
+    set_language: "Langue",
+    set_folder: "Dossier Musical",
+    set_clear_hist: "Effacer l'historique",
+    set_clear_fav: "Effacer les favoris",
+    repeat_off: "NON",
+    repeat_all: "TOUT",
+    repeat_one: "UN",
+    on: "OUI",
+    off: "NON",
+    none: "Aucun",
+    tracks_suffix: "titre(s)",
+    foot_commands: "Commandes",
+    foot_favorite: "Favori",
+    foot_help: "Aide",
+    foot_quit: "Quitter",
+    help_title: " Aide ",
+    help_rows: [
+        ("/ ou clic barre", "Commandes (/settings, /favorites, /history, /folder)"),
+        ("Entrée / dbl-clic", "Lire le titre sélectionné"),
+        ("Espace / clic ⏸", "Pause ou reprendre"),
+        ("n / p", "Suivant / précédent (p redémarre après 3s)"),
+        ("← → / clic barre", "Avancer / reculer de 5s"),
+        ("+ / -", "Augmenter / baisser le volume"),
+        ("f / clic ★", "Ajouter / retirer des favoris"),
+        ("r / z", "Changer répétition / aléatoire"),
+        ("o", "Ouvrir le sélecteur de dossier"),
+        ("Esc / q", "Retour / effacer / quitter"),
+    ],
+    picker_title: " Choisir le dossier musical ",
+    picker_hint: " Entrée ouvrir · ← retour · Espace choisir · . cachés · ~ accueil · Esc annuler ",
+    picker_audio_suffix: "fichier(s) audio dans ce dossier",
+    picker_parent: "↑ .. (dossier parent)",
+    picker_select: "[ ✓ Choisir ce dossier ]",
+    err_open_folder: "Impossible d'ouvrir le dossier",
+    err_play: "Impossible de lire",
+};
+
+const ES: Strings = Strings {
+    search_placeholder: "Buscar canciones o escribe / para comandos…",
+    btn_clear: "[× limpiar]",
+    btn_commands: "[/] Comandos",
+    tag_settings: "AJUSTES",
+    tag_favorites: "FAVORITOS",
+    tag_history: "HISTORIAL",
+    tag_cmd: "CMD",
+    cmd_settings: "Preferencias, idioma y carpeta",
+    cmd_favorites: "Canciones favoritas",
+    cmd_history: "Reproducidas recientemente",
+    cmd_library: "Todas las pistas de la carpeta",
+    cmd_folder: "Elegir carpeta de música",
+    cmd_clear: "Limpiar búsqueda y volver",
+    cmd_help: "Atajos de teclado y ratón",
+    view_library: " Biblioteca ",
+    view_favorites: " Favoritos ",
+    view_history: " Historial ",
+    list_back_hint: " Esc volver · /library ",
+    empty_favorites: "Sin favoritos. Pulsa [f] o haz clic en ★.",
+    empty_history: "Sin historial de reproducción.",
+    empty_folder: "No hay archivos de audio. Escribe /folder para elegir.",
+    empty_search: "No hay canciones coincidentes.",
+    settings_title: " Ajustes y Preferencias ",
+    settings_hint: " Tab cambiar · Enter/←→ ajustar · Esc volver ",
+    tab_playback: " Reproducción ",
+    tab_library: " Biblioteca ",
+    btn_back: "[← Volver]",
+    set_repeat: "Modo Repetir",
+    set_shuffle: "Aleatorio",
+    set_volume: "Volumen",
+    set_language: "Idioma",
+    set_folder: "Carpeta de Música",
+    set_clear_hist: "Limpiar historial",
+    set_clear_fav: "Limpiar favoritos",
+    repeat_off: "NO",
+    repeat_all: "TODO",
+    repeat_one: "UNO",
+    on: "SÍ",
+    off: "NO",
+    none: "Ninguno",
+    tracks_suffix: "pista(s)",
+    foot_commands: "Comandos",
+    foot_favorite: "Favorito",
+    foot_help: "Ayuda",
+    foot_quit: "Salir",
+    help_title: " Ayuda ",
+    help_rows: [
+        ("/ o clic barra", "Comandos (/settings, /favorites, /history, /folder)"),
+        ("Enter / dbl-clic", "Reproducir pista seleccionada"),
+        ("Espacio / clic ⏸", "Pausar o reanudar"),
+        ("n / p", "Siguiente / anterior (p reinicia tras 3s)"),
+        ("← → / clic barra", "Buscar -5s / +5s"),
+        ("+ / -", "Subir / bajar volumen"),
+        ("f / clic ★", "Marcar / desmarcar favorito"),
+        ("r / z", "Cambiar repetir / aleatorio"),
+        ("o", "Abrir selector de carpeta"),
+        ("Esc / q", "Volver / limpiar / salir"),
+    ],
+    picker_title: " Elegir carpeta de música ",
+    picker_hint: " Enter abrir · ← atrás · Espacio elegir · . ocultos · ~ inicio · Esc cancelar ",
+    picker_audio_suffix: "archivo(s) de audio en esta carpeta",
+    picker_parent: "↑ .. (carpeta superior)",
+    picker_select: "[ ✓ Seleccionar carpeta ]",
+    err_open_folder: "No se puede abrir la carpeta",
+    err_play: "No se puede reproducir",
+};
+
+const ZH: Strings = Strings {
+    search_placeholder: "搜索歌曲或输入 / 查看命令…",
+    btn_clear: "[× 清除]",
+    btn_commands: "[/] 命令",
+    tag_settings: "设置",
+    tag_favorites: "收藏",
+    tag_history: "历史",
+    tag_cmd: "命令",
+    cmd_settings: "播放偏好、语言与文件夹",
+    cmd_favorites: "收藏的歌曲",
+    cmd_history: "最近播放的歌曲",
+    cmd_library: "当前文件夹中的所有歌曲",
+    cmd_folder: "选择音乐文件夹",
+    cmd_clear: "清除搜索并返回曲库",
+    cmd_help: "快捷键与鼠标操作",
+    view_library: " 曲库 ",
+    view_favorites: " 收藏 ",
+    view_history: " 历史 ",
+    list_back_hint: " Esc 返回 · /library ",
+    empty_favorites: "暂无收藏。按 [f] 或点击 ★ 收藏歌曲。",
+    empty_history: "暂无播放历史。",
+    empty_folder: "此文件夹没有音频文件。输入 /folder 选择文件夹。",
+    empty_search: "没有匹配的歌曲。",
+    settings_title: " 设置与偏好 ",
+    settings_hint: " Tab 切换 · Enter/←→ 修改 · Esc 返回 ",
+    tab_playback: " 播放 ",
+    tab_library: " 曲库 ",
+    btn_back: "[← 返回]",
+    set_repeat: "循环模式",
+    set_shuffle: "随机播放",
+    set_volume: "音量",
+    set_language: "语言",
+    set_folder: "音乐文件夹",
+    set_clear_hist: "清除历史",
+    set_clear_fav: "清除收藏",
+    repeat_off: "关闭",
+    repeat_all: "全部",
+    repeat_one: "单曲",
+    on: "开启",
+    off: "关闭",
+    none: "无",
+    tracks_suffix: "首",
+    foot_commands: "命令",
+    foot_favorite: "收藏",
+    foot_help: "帮助",
+    foot_quit: "退出",
+    help_title: " 帮助 ",
+    help_rows: [
+        ("/ 或点击搜索栏", "命令 (/settings, /favorites, /history, /folder)"),
+        ("Enter / 双击", "播放选中歌曲"),
+        ("空格 / 点击 ⏸", "暂停或继续"),
+        ("n / p", "下一首 / 上一首 (3秒后 p 重播)"),
+        ("← → / 点击进度条", "快退 5s / 快进 5s"),
+        ("+ / -", "音量加 / 减"),
+        ("f / 点击 ★", "收藏 / 取消收藏"),
+        ("r / z", "切换循环 / 随机播放"),
+        ("o", "打开文件夹选择器"),
+        ("Esc / q", "返回 / 清除 / 退出"),
+    ],
+    picker_title: " 选择音乐文件夹 ",
+    picker_hint: " Enter 打开 · ← 返回 · 空格 选择 · . 隐藏 · ~ 主目录 · Esc 取消 ",
+    picker_audio_suffix: "个音频文件在此文件夹",
+    picker_parent: "↑ .. (上级文件夹)",
+    picker_select: "[ ✓ 选择此文件夹 ]",
+    err_open_folder: "无法打开文件夹",
+    err_play: "无法播放",
+};
+
+fn char_width(c: char) -> usize {
+    if ('\u{2E80}'..='\u{9FFF}').contains(&c)
+        || ('\u{F900}'..='\u{FAFF}').contains(&c)
+        || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn display_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
 }
 
 struct Config {
@@ -68,6 +478,7 @@ struct Config {
     volume: f32,
     repeat: Repeat,
     shuffle: bool,
+    lang: Lang,
     favorites: Vec<PathBuf>,
     history: Vec<PathBuf>,
 }
@@ -86,6 +497,7 @@ impl Config {
             volume: 1.0,
             repeat: Repeat::All,
             shuffle: false,
+            lang: Lang::En,
             favorites: vec![],
             history: vec![],
         };
@@ -106,6 +518,7 @@ impl Config {
                     }
                 }
                 "shuffle" => c.shuffle = v == "true",
+                "lang" => c.lang = Lang::from_code(v),
                 "fav" if !v.is_empty() => c.favorites.push(PathBuf::from(v)),
                 "hist" if !v.is_empty() => c.history.push(PathBuf::from(v)),
                 _ => {}
@@ -124,8 +537,9 @@ impl Config {
             s.push_str(&format!("dir={}\n", d.display()));
         }
         s.push_str(&format!("volume={:.2}\n", self.volume));
-        s.push_str(&format!("repeat={}\n", self.repeat.label()));
+        s.push_str(&format!("repeat={}\n", self.repeat.key()));
         s.push_str(&format!("shuffle={}\n", self.shuffle));
+        s.push_str(&format!("lang={}\n", self.lang.code()));
         for f in &self.favorites {
             s.push_str(&format!("fav={}\n", f.display()));
         }
@@ -180,21 +594,21 @@ enum Cmd {
 }
 
 struct CmdItem {
-    tag: &'static str,
+    tag: fn(&Strings) -> &'static str,
     name: &'static str,
-    desc: &'static str,
+    desc: fn(&Strings) -> &'static str,
     cmd: Cmd,
     color: Color,
 }
 
 const COMMANDS: &[CmdItem] = &[
-    CmdItem { tag: "SETTINGS", name: "settings", desc: "Playback preferences & music folder", cmd: Cmd::Settings, color: TEAL },
-    CmdItem { tag: "FAVORITES", name: "favorites", desc: "Starred tracks", cmd: Cmd::Favorites, color: AMBER },
-    CmdItem { tag: "HISTORY", name: "history", desc: "Recently played tracks", cmd: Cmd::History, color: TEAL },
-    CmdItem { tag: "CMD", name: "library", desc: "All tracks in current folder", cmd: Cmd::Library, color: TEAL },
-    CmdItem { tag: "CMD", name: "folder", desc: "Choose music folder", cmd: Cmd::Folder, color: TEAL },
-    CmdItem { tag: "CMD", name: "clear", desc: "Clear search & return to library", cmd: Cmd::Clear, color: TEAL },
-    CmdItem { tag: "CMD", name: "help", desc: "Keybindings & mouse controls", cmd: Cmd::Help, color: TEAL },
+    CmdItem { tag: |s| s.tag_settings, name: "settings", desc: |s| s.cmd_settings, cmd: Cmd::Settings, color: TEAL },
+    CmdItem { tag: |s| s.tag_favorites, name: "favorites", desc: |s| s.cmd_favorites, cmd: Cmd::Favorites, color: AMBER },
+    CmdItem { tag: |s| s.tag_history, name: "history", desc: |s| s.cmd_history, cmd: Cmd::History, color: TEAL },
+    CmdItem { tag: |s| s.tag_cmd, name: "library", desc: |s| s.cmd_library, cmd: Cmd::Library, color: TEAL },
+    CmdItem { tag: |s| s.tag_cmd, name: "folder", desc: |s| s.cmd_folder, cmd: Cmd::Folder, color: TEAL },
+    CmdItem { tag: |s| s.tag_cmd, name: "clear", desc: |s| s.cmd_clear, cmd: Cmd::Clear, color: TEAL },
+    CmdItem { tag: |s| s.tag_cmd, name: "help", desc: |s| s.cmd_help, cmd: Cmd::Help, color: TEAL },
 ];
 
 // ───────────── folder picker ─────────────
@@ -336,6 +750,7 @@ struct App {
     volume: f32,
     repeat: Repeat,
     shuffle: bool,
+    lang: Lang,
     favorites: HashSet<PathBuf>,
     history_paths: Vec<PathBuf>,
     session_history: Vec<usize>,
@@ -385,6 +800,7 @@ impl App {
             volume: cfg.volume,
             repeat: cfg.repeat,
             shuffle: cfg.shuffle,
+            lang: cfg.lang,
             favorites: cfg.favorites.into_iter().collect(),
             history_paths: cfg.history,
             session_history: vec![],
@@ -421,6 +837,7 @@ impl App {
             volume: self.volume,
             repeat: self.repeat,
             shuffle: self.shuffle,
+            lang: self.lang,
             favorites: favs,
             history: self.history_paths.clone(),
         }
@@ -447,7 +864,7 @@ impl App {
                 self.refilter();
                 self.save_config();
             }
-            Err(e) => self.message = Some(format!("Cannot open folder: {e}")),
+            Err(e) => self.message = Some(format!("{}: {e}", self.lang.strings().err_open_folder)),
         }
     }
 
@@ -471,9 +888,10 @@ impl App {
 
     fn matching_commands(&self) -> Vec<&'static CmdItem> {
         let q = self.query.trim_start_matches('/').to_lowercase();
+        let s = self.lang.strings();
         COMMANDS
             .iter()
-            .filter(|c| q.is_empty() || c.name.contains(&q) || c.desc.to_lowercase().contains(&q))
+            .filter(|c| q.is_empty() || c.name.contains(&q) || (c.desc)(s).to_lowercase().contains(&q))
             .collect()
     }
 
@@ -568,7 +986,7 @@ impl App {
                 self.history_paths.truncate(30);
                 self.save_config();
             }
-            Err(e) => self.message = Some(format!("Cannot play: {e}")),
+            Err(e) => self.message = Some(format!("{}: {e}", self.lang.strings().err_play)),
         }
     }
 
@@ -698,7 +1116,7 @@ impl App {
     }
 
     fn settings_row_count(&self) -> usize {
-        if self.settings_tab == 0 { 3 } else { 3 }
+        if self.settings_tab == 0 { 4 } else { 3 }
     }
 
     fn activate_setting(&mut self, delta: isize) {
@@ -714,6 +1132,10 @@ impl App {
             (0, 2) => {
                 let d = if delta < 0 { -0.05 } else { 0.05 };
                 self.change_volume(d);
+            }
+            (0, 3) => {
+                self.lang = if delta < 0 { self.lang.prev() } else { self.lang.next() };
+                self.save_config();
             }
             (1, 0) => self.open_picker(),
             (1, 1) => {
@@ -1072,7 +1494,7 @@ impl App {
         let main_h: u16 = if self.is_slash_mode() {
             9
         } else if self.view == View::Settings {
-            8
+            9
         } else {
             area.height
                 .saturating_sub(banner_h + now_h + 6)
@@ -1141,6 +1563,7 @@ impl App {
     }
 
     fn draw_search(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.lang.strings();
         let active = self.focus == Focus::Search;
         let border = if active { ACCENT } else { Color::Gray };
         let block = Block::default()
@@ -1151,11 +1574,11 @@ impl App {
         f.render_widget(block, area);
 
         let (hint, click) = if !self.query.is_empty() || self.view != View::Library {
-            ("[× clear]", Click::ClearSearch)
+            (s.btn_clear, Click::ClearSearch)
         } else {
-            ("[/] Commands", Click::OpenCommands)
+            (s.btn_commands, Click::OpenCommands)
         };
-        let hw = hint.chars().count() as u16;
+        let hw = display_width(hint) as u16;
         let left_w = inner.width.saturating_sub(hw + 1);
         let left_r = Rect { width: left_w, ..inner };
         let right_r = Rect { x: inner.x + left_w + 1, width: hw.min(inner.width), ..inner };
@@ -1165,7 +1588,7 @@ impl App {
         let body = if self.query.is_empty() && !active {
             Line::from(vec![
                 Span::styled("❯ ", Style::new().fg(ACCENT)),
-                Span::styled("Search songs or type / for commands…", Style::new().dark_gray()),
+                Span::styled(s.search_placeholder, Style::new().dark_gray()),
             ])
         } else {
             Line::from(vec![
@@ -1179,6 +1602,7 @@ impl App {
     }
 
     fn draw_commands(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.lang.strings();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -1189,11 +1613,12 @@ impl App {
         let items: Vec<ListItem> = cmds
             .iter()
             .map(|c| {
-                let tag = format!("[{}]", c.tag);
+                let tag = format!("[{}]", (c.tag)(s));
+                let tag_pad = 12usize.saturating_sub(display_width(&tag));
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!("{tag:<11} "), Style::new().fg(c.color).bold()),
+                    Span::styled(format!("{tag}{}", " ".repeat(tag_pad)), Style::new().fg(c.color).bold()),
                     Span::styled(format!("{:<12} ", c.name), Style::new().bold()),
-                    Span::styled(c.desc, Style::new().dark_gray()),
+                    Span::styled((c.desc)(s), Style::new().dark_gray()),
                 ]))
             })
             .collect();
@@ -1207,11 +1632,12 @@ impl App {
     }
 
     fn draw_list(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.lang.strings();
         let title = match self.view {
-            View::Library => " Library ",
-            View::Favorites => " Favorites ",
-            View::History => " History ",
-            View::Settings => " Settings ",
+            View::Library => s.view_library,
+            View::Favorites => s.view_favorites,
+            View::History => s.view_history,
+            View::Settings => s.settings_title,
         };
         let count = format!(" {} ", self.visible.len());
         let border = if self.focus == Focus::Main { Color::Gray } else { Color::DarkGray };
@@ -1222,16 +1648,16 @@ impl App {
             .title(Line::from(title).bold())
             .title(Line::from(count).fg(TEAL).right_aligned());
         if self.view != View::Library {
-            block = block.title_bottom(Line::from(" Esc back · /library ").dark_gray().right_aligned());
+            block = block.title_bottom(Line::from(s.list_back_hint).dark_gray().right_aligned());
         }
         self.list_rect = block.inner(area);
 
         if self.visible.is_empty() {
             let msg = match self.view {
-                View::Favorites => "No favorites yet. Press [f] or click ★ on a song.",
-                View::History => "No playback history yet.",
-                _ if self.songs.is_empty() => "No audio files here. Type /folder to choose a folder.",
-                _ => "No matching songs.",
+                View::Favorites => s.empty_favorites,
+                View::History => s.empty_history,
+                _ if self.songs.is_empty() => s.empty_folder,
+                _ => s.empty_search,
             };
             f.render_widget(
                 Paragraph::new(msg.dark_gray()).alignment(Alignment::Center).block(block),
@@ -1281,12 +1707,13 @@ impl App {
     }
 
     fn draw_settings(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.lang.strings();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(ACCENT)
-            .title(Line::from(" Settings & Preferences ").fg(ACCENT).bold())
-            .title_bottom(Line::from(" Tab switch · Enter/←→ change · Esc back ").dark_gray().right_aligned());
+            .title(Line::from(s.settings_title).fg(ACCENT).bold())
+            .title_bottom(Line::from(s.settings_hint).dark_gray().right_aligned());
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -1299,19 +1726,21 @@ impl App {
 
         // Tabs
         let t0 = if self.settings_tab == 0 {
-            Span::styled(" Playback ", Style::new().fg(TEAL).bold().underlined())
+            Span::styled(s.tab_playback, Style::new().fg(TEAL).bold().underlined())
         } else {
-            Span::styled(" Playback ", Style::new().dark_gray())
+            Span::styled(s.tab_playback, Style::new().dark_gray())
         };
         let t1 = if self.settings_tab == 1 {
-            Span::styled(" Library ", Style::new().fg(TEAL).bold().underlined())
+            Span::styled(s.tab_library, Style::new().fg(TEAL).bold().underlined())
         } else {
-            Span::styled(" Library ", Style::new().dark_gray())
+            Span::styled(s.tab_library, Style::new().dark_gray())
         };
-        let back = Span::styled("[← Back]", Style::new().fg(TEAL));
-        self.buttons.push((Rect { x: tabs_r.x + 1, y: tabs_r.y, width: 10, height: 1 }, Click::SettingsTab(0)));
-        self.buttons.push((Rect { x: tabs_r.x + 13, y: tabs_r.y, width: 9, height: 1 }, Click::SettingsTab(1)));
-        let bw = 8u16;
+        let t0_w = display_width(s.tab_playback) as u16;
+        let t1_w = display_width(s.tab_library) as u16;
+        let back = Span::styled(s.btn_back, Style::new().fg(TEAL));
+        self.buttons.push((Rect { x: tabs_r.x + 1, y: tabs_r.y, width: t0_w, height: 1 }, Click::SettingsTab(0)));
+        self.buttons.push((Rect { x: tabs_r.x + 1 + t0_w + 2, y: tabs_r.y, width: t1_w, height: 1 }, Click::SettingsTab(1)));
+        let bw = display_width(s.btn_back) as u16;
         let br = Rect { x: tabs_r.x + tabs_r.width.saturating_sub(bw + 1), y: tabs_r.y, width: bw, height: 1 };
         self.buttons.push((br, Click::BackToLibrary));
         f.render_widget(Paragraph::new(Line::from(vec![Span::raw(" "), t0, Span::raw("  "), t1])), tabs_r);
@@ -1321,18 +1750,19 @@ impl App {
             .dir
             .as_ref()
             .map(|d| d.to_string_lossy().to_string())
-            .unwrap_or_else(|| "None".into());
+            .unwrap_or_else(|| s.none.into());
         let rows: Vec<(&str, String)> = if self.settings_tab == 0 {
             vec![
-                ("Repeat Mode", self.repeat.label().into()),
-                ("Shuffle", if self.shuffle { "ON" } else { "OFF" }.into()),
-                ("Volume", format!("{}%", (self.volume * 100.0).round() as u32)),
+                (s.set_repeat, self.repeat.label(s).into()),
+                (s.set_shuffle, if self.shuffle { s.on } else { s.off }.into()),
+                (s.set_volume, format!("{}%", (self.volume * 100.0).round() as u32)),
+                (s.set_language, format!("‹ {} ›", self.lang.display_name())),
             ]
         } else {
             vec![
-                ("Music Folder", dir_str),
-                ("Clear History", format!("{} track(s)", self.history_paths.len())),
-                ("Clear Favorites", format!("{} track(s)", self.favorites.len())),
+                (s.set_folder, dir_str),
+                (s.set_clear_hist, format!("{} {}", self.history_paths.len(), s.tracks_suffix)),
+                (s.set_clear_fav, format!("{} {}", self.favorites.len(), s.tracks_suffix)),
             ]
         };
 
@@ -1343,14 +1773,24 @@ impl App {
             .enumerate()
             .map(|(idx, (k, v))| {
                 let sel = idx == self.settings_row;
-                let max_v = w.saturating_sub(k.len() + 4);
-                let val: String = if v.chars().count() > max_v && max_v > 1 {
-                    let tail: String = v.chars().rev().take(max_v - 1).collect();
-                    format!("…{}", tail.chars().rev().collect::<String>())
+                let kw = display_width(k);
+                let max_v = w.saturating_sub(kw + 4);
+                let val: String = if display_width(&v) > max_v && max_v > 1 {
+                    let mut acc = 0usize;
+                    let mut tail: Vec<char> = vec![];
+                    for c in v.chars().rev() {
+                        let cw = char_width(c);
+                        if acc + cw > max_v - 1 {
+                            break;
+                        }
+                        acc += cw;
+                        tail.push(c);
+                    }
+                    format!("…{}", tail.into_iter().rev().collect::<String>())
                 } else {
                     v
                 };
-                let pad = w.saturating_sub(k.len() + val.chars().count() + 2);
+                let pad = w.saturating_sub(kw + display_width(&val) + 2);
                 if sel {
                     Line::from(vec![
                         Span::styled(format!(" {k}"), Style::new().bg(ACCENT).fg(Color::White).bold()),
@@ -1449,17 +1889,18 @@ impl App {
     }
 
     fn draw_footer(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.lang.strings();
         let items: [(&str, &str, Click); 4] = [
-            ("/", "Commands", Click::OpenCommands),
-            ("f", "Favorite", Click::FavoriteKey),
-            ("?", "Help", Click::HelpKey),
-            ("q", "Quit", Click::QuitKey),
+            ("/", s.foot_commands, Click::OpenCommands),
+            ("f", s.foot_favorite, Click::FavoriteKey),
+            ("?", s.foot_help, Click::HelpKey),
+            ("q", s.foot_quit, Click::QuitKey),
         ];
-        let total_w: usize = items.iter().map(|(k, d, _)| k.len() + d.len() + 6).sum();
+        let total_w: usize = items.iter().map(|(k, d, _)| k.len() + display_width(d) + 6).sum();
         let mut x = area.x + (area.width as usize).saturating_sub(total_w) as u16 / 2;
         let mut spans = vec![];
         for (k, d, click) in items {
-            let w = (k.len() + d.len() + 3) as u16;
+            let w = (k.len() + display_width(d) + 3) as u16;
             self.buttons.push((Rect { x, y: area.y, width: w, height: 1 }, click));
             spans.push(Span::styled("[", Style::new().dark_gray()));
             spans.push(Span::styled(k, Style::new().fg(AMBER).bold()));
@@ -1476,29 +1917,20 @@ impl App {
     }
 
     fn draw_help(&self, f: &mut Frame, area: Rect) {
-        let rows = [
-            ("/ or click bar", "Slash commands (/settings, /favorites, /history, /folder)"),
-            ("Enter / dbl-click", "Play selected track"),
-            ("Space / click ⏸", "Pause or resume"),
-            ("n / p", "Next / previous (p restarts after 3s)"),
-            ("← → / click bar", "Seek -5s / +5s"),
-            ("+ / -", "Volume up / down"),
-            ("f / click ★", "Star / unstar favorite"),
-            ("r / z", "Cycle repeat / toggle shuffle"),
-            ("o", "Open folder picker"),
-            ("Esc / q", "Back / clear / quit"),
-        ];
-        let lines: Vec<Line> = rows
+        let s = self.lang.strings();
+        let lines: Vec<Line> = s
+            .help_rows
             .iter()
             .map(|(k, d)| {
+                let pad = 19usize.saturating_sub(display_width(k));
                 Line::from(vec![
-                    Span::styled(format!("{k:<19}"), Style::new().fg(TEAL).bold()),
+                    Span::styled(format!("{k}{}", " ".repeat(pad)), Style::new().fg(TEAL).bold()),
                     Span::raw(*d),
                 ])
             })
             .collect();
         let w = 78.min(area.width);
-        let h = (rows.len() as u16 + 2).min(area.height);
+        let h = (s.help_rows.len() as u16 + 2).min(area.height);
         let r = Rect {
             x: area.x + (area.width - w) / 2,
             y: area.y + (area.height - h) / 2,
@@ -1512,13 +1944,14 @@ impl App {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(ACCENT)
-                    .title(Line::from(" Help ").bold()),
+                    .title(Line::from(s.help_title).bold()),
             ),
             r,
         );
     }
 
     fn draw_picker(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.lang.strings();
         let Some(p) = self.picker.as_mut() else { return };
         let w = 74.min(area.width);
         let h = area.height.saturating_sub(4).clamp(8, 26).min(area.height);
@@ -1533,11 +1966,8 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(ACCENT)
-            .title(Line::from(" Choose music folder ").bold())
-            .title_bottom(
-                Line::from(" Enter open · ← back · Space select · . hidden · ~ home · Esc cancel ")
-                    .dark_gray(),
-            );
+            .title(Line::from(s.picker_title).bold())
+            .title_bottom(Line::from(s.picker_hint).dark_gray());
         let inner = block.inner(r);
         f.render_widget(block, r);
         let [head, list, button] = Layout::vertical([
@@ -1550,7 +1980,7 @@ impl App {
         f.render_widget(
             Paragraph::new(vec![
                 Line::from(p.cwd.to_string_lossy().to_string()).fg(ACCENT).bold(),
-                Line::from(format!("{} audio file(s) in this folder", p.audio_count)).fg(TEAL),
+                Line::from(format!("{} {}", p.audio_count, s.picker_audio_suffix)).fg(TEAL),
             ]),
             head,
         );
@@ -1561,7 +1991,7 @@ impl App {
             .iter()
             .map(|(name, _)| {
                 if name == ".." {
-                    ListItem::new(Line::from("↑ .. (parent folder)").dark_gray())
+                    ListItem::new(Line::from(s.picker_parent).dark_gray())
                 } else {
                     ListItem::new(Line::from(vec![
                         Span::styled("▸ ", Style::new().fg(ACCENT)),
@@ -1577,8 +2007,8 @@ impl App {
             &mut p.state,
         );
 
-        let label = "[ ✓ Select this folder ]";
-        let bw = label.chars().count() as u16;
+        let label = s.picker_select;
+        let bw = display_width(label) as u16;
         p.button_rect = Rect { x: button.x + (button.width.saturating_sub(bw)) / 2, width: bw.min(button.width), ..button };
         f.render_widget(Paragraph::new(Span::styled(label, Style::new().fg(ACCENT).bold())), p.button_rect);
     }

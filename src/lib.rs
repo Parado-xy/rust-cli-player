@@ -17,6 +17,7 @@ use ratatui::{
 };
 mod audio;
 mod config;
+pub mod eq;
 mod hitmap;
 mod i18n;
 mod library;
@@ -92,10 +93,14 @@ struct App {
     /// Click regions of the last rendered frame.
     hits: HitMap,
     last_click: Option<(Instant, usize)>,
+    /// Active equalizer preset (index into `eq::PRESETS`), `None` = off.
+    eq_preset: Option<usize>,
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 impl App {
@@ -105,7 +110,10 @@ impl App {
         backend: Box<dyn AudioBackend>,
         store: Box<dyn ConfigStore>,
     ) -> Self {
-        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
         let mut app = App {
             lib: LibraryView::new(cfg.favorites, cfg.history),
             palette: CommandPalette::new(),
@@ -122,6 +130,7 @@ impl App {
             picker: None,
             hits: HitMap::default(),
             last_click: None,
+            eq_preset: None,
         };
         match dir {
             Some(d) => app.load_dir(d),
@@ -269,6 +278,12 @@ impl App {
         self.save_config();
     }
 
+    fn cycle_equalizer(&mut self) {
+        self.eq_preset = eq::cycle_preset(self.eq_preset);
+        self.pb
+            .set_equalizer(self.eq_preset.map(|i| &eq::PRESETS[i]));
+    }
+
     fn change_volume(&mut self, delta: f32) {
         self.pb.change_volume(delta);
         self.save_config();
@@ -282,13 +297,19 @@ impl App {
     }
 
     fn activate_setting(&mut self, direction: isize) {
-        let Some(action) = self.settings.action(direction) else { return };
+        let Some(action) = self.settings.action(direction) else {
+            return;
+        };
         match action {
             SettingAction::CycleRepeat => self.pb.repeat = self.pb.repeat.next(),
             SettingAction::ToggleShuffle => self.pb.shuffle = !self.pb.shuffle,
             SettingAction::Volume(d) => return self.change_volume(d),
             SettingAction::Language(d) => {
-                self.lang = if d < 0 { self.lang.prev() } else { self.lang.next() }
+                self.lang = if d < 0 {
+                    self.lang.prev()
+                } else {
+                    self.lang.next()
+                }
             }
             SettingAction::OpenFolder => return self.open_picker(),
             SettingAction::ClearHistory => self.lib.history.clear(),
@@ -316,6 +337,7 @@ impl App {
                 let target = self.lib.selected_id().or(self.pb.current());
                 self.toggle_favorite(target);
             }
+            Click::CycleEqualizer => self.cycle_equalizer(),
             Click::HelpKey => self.show_help = !self.show_help,
             Click::QuitKey => self.quit = true,
             Click::BackToLibrary => self.set_view(View::Library),
@@ -394,7 +416,9 @@ impl App {
 
     fn picker_mouse(&mut self, m: MouseEvent) {
         let target = self.hits.hit_test(m.column, m.row);
-        let Some(p) = self.picker.as_mut() else { return };
+        let Some(p) = self.picker.as_mut() else {
+            return;
+        };
         let outcome = match (m.kind, target) {
             (MouseEventKind::ScrollUp, _) => {
                 p.move_sel(-3);
@@ -417,7 +441,9 @@ impl App {
     }
 
     fn picker_key(&mut self, code: KeyCode) {
-        let Some(p) = self.picker.as_mut() else { return };
+        let Some(p) = self.picker.as_mut() else {
+            return;
+        };
         let outcome = p.on_key(code, &home());
         self.finish_picker(outcome);
     }
@@ -549,6 +575,7 @@ impl App {
                 self.pb.repeat = self.pb.repeat.next();
                 self.save_config();
             }
+            KeyCode::Char('e') | KeyCode::Char('E') => self.cycle_equalizer(),
             KeyCode::Char('z') => {
                 self.pb.shuffle = !self.pb.shuffle;
                 self.save_config();
@@ -678,8 +705,15 @@ impl App {
         };
         let hw = display_width(hint) as u16;
         let left_w = inner.width.saturating_sub(hw + 1);
-        let left_r = Rect { width: left_w, ..inner };
-        let right_r = Rect { x: inner.x + left_w + 1, width: hw.min(inner.width), ..inner };
+        let left_r = Rect {
+            width: left_w,
+            ..inner
+        };
+        let right_r = Rect {
+            x: inner.x + left_w + 1,
+            width: hw.min(inner.width),
+            ..inner
+        };
         hits.buttons.push((right_r, click));
         hits.buttons.push((left_r, Click::Search));
 
@@ -692,11 +726,18 @@ impl App {
             Line::from(vec![
                 Span::styled("❯ ", Style::new().fg(ACCENT)),
                 Span::raw(self.query.clone()),
-                if active { Span::styled("▏", Style::new().fg(ACCENT)) } else { Span::raw("") },
+                if active {
+                    Span::styled("▏", Style::new().fg(ACCENT))
+                } else {
+                    Span::raw("")
+                },
             ])
         };
         f.render_widget(Paragraph::new(body), left_r);
-        f.render_widget(Paragraph::new(Span::styled(hint, Style::new().fg(TEAL).bold())), right_r);
+        f.render_widget(
+            Paragraph::new(Span::styled(hint, Style::new().fg(TEAL).bold())),
+            right_r,
+        );
     }
 
     fn draw_commands(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
@@ -714,16 +755,22 @@ impl App {
                 let tag = format!("[{}]", (c.tag)(s));
                 let tag_pad = 12usize.saturating_sub(display_width(&tag));
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!("{tag}{}", " ".repeat(tag_pad)), Style::new().fg(c.color).bold()),
+                    Span::styled(
+                        format!("{tag}{}", " ".repeat(tag_pad)),
+                        Style::new().fg(c.color).bold(),
+                    ),
                     Span::styled(format!("{:<12} ", c.name), Style::new().bold()),
                     Span::styled((c.desc)(s), Style::new().dark_gray()),
                 ]))
             })
             .collect();
         f.render_stateful_widget(
-            List::new(items)
-                .block(block)
-                .highlight_style(Style::new().bg(ACCENT).fg(Color::White).add_modifier(Modifier::BOLD)),
+            List::new(items).block(block).highlight_style(
+                Style::new()
+                    .bg(ACCENT)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
             area,
             &mut self.palette.state,
         );
@@ -739,7 +786,11 @@ impl App {
             View::Settings => s.settings_title,
         };
         let count = format!(" {} ", self.lib.visible.len());
-        let border = if self.focus == Focus::Main { Color::Gray } else { Color::DarkGray };
+        let border = if self.focus == Focus::Main {
+            Color::Gray
+        } else {
+            Color::DarkGray
+        };
         let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -759,7 +810,9 @@ impl App {
                 _ => s.empty_search,
             };
             f.render_widget(
-                Paragraph::new(msg.dark_gray()).alignment(Alignment::Center).block(block),
+                Paragraph::new(msg.dark_gray())
+                    .alignment(Alignment::Center)
+                    .block(block),
                 area,
             );
             return;
@@ -787,7 +840,11 @@ impl App {
                     name.push('…');
                 }
                 let pad = room.saturating_sub(name.chars().count());
-                let style = if playing { Style::new().fg(ACCENT).bold() } else { Style::new() };
+                let style = if playing {
+                    Style::new().fg(ACCENT).bold()
+                } else {
+                    Style::new()
+                };
                 ListItem::new(Line::from(vec![
                     lead,
                     Span::styled(name, style),
@@ -798,9 +855,12 @@ impl App {
             .collect();
 
         f.render_stateful_widget(
-            List::new(items)
-                .block(block)
-                .highlight_style(Style::new().bg(ACCENT).fg(Color::White).add_modifier(Modifier::BOLD)),
+            List::new(items).block(block).highlight_style(
+                Style::new()
+                    .bg(ACCENT)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
             area,
             &mut self.lib.list_state,
         );
@@ -839,12 +899,36 @@ impl App {
         let t0_w = display_width(s.tab_playback) as u16;
         let t1_w = display_width(s.tab_library) as u16;
         let back = Span::styled(s.btn_back, Style::new().fg(TEAL));
-        hits.buttons.push((Rect { x: tabs_r.x + 1, y: tabs_r.y, width: t0_w, height: 1 }, Click::SettingsTab(0)));
-        hits.buttons.push((Rect { x: tabs_r.x + 1 + t0_w + 2, y: tabs_r.y, width: t1_w, height: 1 }, Click::SettingsTab(1)));
+        hits.buttons.push((
+            Rect {
+                x: tabs_r.x + 1,
+                y: tabs_r.y,
+                width: t0_w,
+                height: 1,
+            },
+            Click::SettingsTab(0),
+        ));
+        hits.buttons.push((
+            Rect {
+                x: tabs_r.x + 1 + t0_w + 2,
+                y: tabs_r.y,
+                width: t1_w,
+                height: 1,
+            },
+            Click::SettingsTab(1),
+        ));
         let bw = display_width(s.btn_back) as u16;
-        let br = Rect { x: tabs_r.x + tabs_r.width.saturating_sub(bw + 1), y: tabs_r.y, width: bw, height: 1 };
+        let br = Rect {
+            x: tabs_r.x + tabs_r.width.saturating_sub(bw + 1),
+            y: tabs_r.y,
+            width: bw,
+            height: 1,
+        };
         hits.buttons.push((br, Click::BackToLibrary));
-        f.render_widget(Paragraph::new(Line::from(vec![Span::raw(" "), t0, Span::raw("  "), t1])), tabs_r);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![Span::raw(" "), t0, Span::raw("  "), t1])),
+            tabs_r,
+        );
         f.render_widget(Paragraph::new(back), br);
 
         let dir_str = self
@@ -855,15 +939,27 @@ impl App {
         let rows: Vec<(&str, String)> = if self.settings.tab == 0 {
             vec![
                 (s.set_repeat, self.pb.repeat.label(s).into()),
-                (s.set_shuffle, if self.pb.shuffle { s.on } else { s.off }.into()),
-                (s.set_volume, format!("{}%", (self.pb.volume() * 100.0).round() as u32)),
+                (
+                    s.set_shuffle,
+                    if self.pb.shuffle { s.on } else { s.off }.into(),
+                ),
+                (
+                    s.set_volume,
+                    format!("{}%", (self.pb.volume() * 100.0).round() as u32),
+                ),
                 (s.set_language, format!("‹ {} ›", self.lang.display_name())),
             ]
         } else {
             vec![
                 (s.set_folder, dir_str),
-                (s.set_clear_hist, format!("{} {}", self.lib.history.len(), s.tracks_suffix)),
-                (s.set_clear_fav, format!("{} {}", self.lib.favorites.len(), s.tracks_suffix)),
+                (
+                    s.set_clear_hist,
+                    format!("{} {}", self.lib.history.len(), s.tracks_suffix),
+                ),
+                (
+                    s.set_clear_fav,
+                    format!("{} {}", self.lib.favorites.len(), s.tracks_suffix),
+                ),
             ]
         };
 
@@ -894,9 +990,15 @@ impl App {
                 let pad = w.saturating_sub(kw + display_width(&val) + 2);
                 if sel {
                     Line::from(vec![
-                        Span::styled(format!(" {k}"), Style::new().bg(ACCENT).fg(Color::White).bold()),
+                        Span::styled(
+                            format!(" {k}"),
+                            Style::new().bg(ACCENT).fg(Color::White).bold(),
+                        ),
                         Span::styled(" ".repeat(pad), Style::new().bg(ACCENT)),
-                        Span::styled(format!("{val} "), Style::new().bg(ACCENT).fg(Color::White).bold()),
+                        Span::styled(
+                            format!("{val} "),
+                            Style::new().bg(ACCENT).fg(Color::White).bold(),
+                        ),
                     ])
                 } else {
                     Line::from(vec![
@@ -925,7 +1027,10 @@ impl App {
             let text = msg.text(self.lang.strings());
             let width = inner.width as usize;
             let text: String = if text.chars().count() > width {
-                text.chars().take(width.saturating_sub(1)).chain(std::iter::once('…')).collect()
+                text.chars()
+                    .take(width.saturating_sub(1))
+                    .chain(std::iter::once('…'))
+                    .collect()
             } else {
                 text
             };
@@ -934,7 +1039,8 @@ impl App {
         }
         let Some(i) = self.pb.current() else { return };
 
-        let [top, bar] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+        let [top, bar] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
         let playing = !self.pb.is_paused();
         let fav = self.lib.favorites.contains(&self.lib.songs[i].path);
 
@@ -943,12 +1049,20 @@ impl App {
             ("|◀", Click::Prev, TEAL),
             (if playing { "⏸" } else { "▶" }, Click::PlayPause, ACCENT),
             ("▶|", Click::Next, TEAL),
-            (if fav { "★" } else { "☆" }, Click::StarCurrent, if fav { AMBER } else { Color::Gray }),
+            (
+                if fav { "★" } else { "☆" },
+                Click::StarCurrent,
+                if fav { AMBER } else { Color::Gray },
+            ),
         ];
         let vol_str = format!("  {:>3}%", (self.pb.volume() * 100.0).round() as u32);
         let ctrl_w: u16 = 12 + vol_str.len() as u16;
         let title_w = top.width.saturating_sub(ctrl_w + 1) as usize;
-        let mut title: String = self.lib.songs[i].title.chars().take(title_w.saturating_sub(2)).collect();
+        let mut title: String = self.lib.songs[i]
+            .title
+            .chars()
+            .take(title_w.saturating_sub(2))
+            .collect();
         if self.lib.songs[i].title.chars().count() > title_w.saturating_sub(2) && title_w > 3 {
             title.pop();
             title.push('…');
@@ -958,15 +1072,34 @@ impl App {
                 Span::styled(if playing { "▶ " } else { "⏸ " }, Style::new().fg(ACCENT)),
                 Span::styled(title, Style::new().bold()),
             ])),
-            Rect { width: title_w as u16, ..top },
+            Rect {
+                width: title_w as u16,
+                ..top
+            },
         );
         // The leading play/pause glyph is part of the transport controls too.
-        hits.buttons.push((Rect { x: top.x, y: top.y, width: 2.min(title_w as u16), height: 1 }, Click::PlayPause));
+        hits.buttons.push((
+            Rect {
+                x: top.x,
+                y: top.y,
+                width: 2.min(title_w as u16),
+                height: 1,
+            },
+            Click::PlayPause,
+        ));
 
         let mut x = top.x + top.width.saturating_sub(ctrl_w);
         let mut spans = vec![];
         for (lbl, click, col) in controls {
-            hits.buttons.push((Rect { x, y: top.y, width: 2, height: 1 }, click));
+            hits.buttons.push((
+                Rect {
+                    x,
+                    y: top.y,
+                    width: 2,
+                    height: 1,
+                },
+                click,
+            ));
             spans.push(Span::styled(lbl, Style::new().fg(col).bold()));
             spans.push(Span::raw(" "));
             x += 3;
@@ -974,7 +1107,11 @@ impl App {
         spans.push(Span::styled(vol_str, Style::new().fg(TEAL)));
         f.render_widget(
             Paragraph::new(Line::from(spans)),
-            Rect { x: top.x + top.width.saturating_sub(ctrl_w), width: ctrl_w, ..top },
+            Rect {
+                x: top.x + top.width.saturating_sub(ctrl_w),
+                width: ctrl_w,
+                ..top
+            },
         );
 
         let pos = self.pb.position();
@@ -984,10 +1121,13 @@ impl App {
             .filter(|t| !t.is_zero())
             .map(|t| (pos.as_secs_f64() / t.as_secs_f64()).clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let label = match self.pb.total() {
+        let mut label = match self.pb.total() {
             Some(t) => format!("{} / {}", fmt_time(pos), fmt_time(t)),
             None => fmt_time(pos),
         };
+        if let Some(i) = self.eq_preset {
+            label = format!("{label}  EQ {}", eq::PRESETS[i].name);
+        }
         hits.gauge = bar;
         f.render_widget(
             Gauge::default()
@@ -1001,18 +1141,32 @@ impl App {
 
     fn draw_footer(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
-        let items: [(&str, &str, Click); 4] = [
+        let eq_state = self.eq_preset.map(|i| eq::PRESETS[i].name).unwrap_or(s.off);
+        let eq_desc = format!("{}: {eq_state}", s.foot_equalizer);
+        let items: [(&str, &str, Click); 5] = [
             ("/", s.foot_commands, Click::OpenCommands),
             ("f", s.foot_favorite, Click::FavoriteKey),
+            ("e", &eq_desc, Click::CycleEqualizer),
             ("?", s.foot_help, Click::HelpKey),
             ("q", s.foot_quit, Click::QuitKey),
         ];
-        let total_w: usize = items.iter().map(|(k, d, _)| k.len() + display_width(d) + 6).sum();
+        let total_w: usize = items
+            .iter()
+            .map(|(k, d, _)| k.len() + display_width(d) + 6)
+            .sum();
         let mut x = area.x + (area.width as usize).saturating_sub(total_w) as u16 / 2;
         let mut spans = vec![];
         for (k, d, click) in items {
             let w = (k.len() + display_width(d) + 3) as u16;
-            hits.buttons.push((Rect { x, y: area.y, width: w, height: 1 }, click));
+            hits.buttons.push((
+                Rect {
+                    x,
+                    y: area.y,
+                    width: w,
+                    height: 1,
+                },
+                click,
+            ));
             spans.push(Span::styled("[", Style::new().dark_gray()));
             spans.push(Span::styled(k, Style::new().fg(AMBER).bold()));
             spans.push(Span::styled("] ", Style::new().dark_gray()));
@@ -1023,7 +1177,11 @@ impl App {
         let start = area.x + (area.width as usize).saturating_sub(total_w) as u16 / 2;
         f.render_widget(
             Paragraph::new(Line::from(spans)),
-            Rect { x: start, width: area.width.saturating_sub(start - area.x), ..area },
+            Rect {
+                x: start,
+                width: area.width.saturating_sub(start - area.x),
+                ..area
+            },
         );
     }
 
@@ -1035,7 +1193,10 @@ impl App {
             .map(|(k, d)| {
                 let pad = 19usize.saturating_sub(display_width(k));
                 Line::from(vec![
-                    Span::styled(format!("{k}{}", " ".repeat(pad)), Style::new().fg(TEAL).bold()),
+                    Span::styled(
+                        format!("{k}{}", " ".repeat(pad)),
+                        Style::new().fg(TEAL).bold(),
+                    ),
                     Span::raw(*d),
                 ])
             })
@@ -1063,7 +1224,9 @@ impl App {
 
     fn draw_picker(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
-        let Some(p) = self.picker.as_mut() else { return };
+        let Some(p) = self.picker.as_mut() else {
+            return;
+        };
         let w = 74.min(area.width);
         let h = area.height.saturating_sub(4).clamp(8, 26).min(area.height);
         let r = Rect {
@@ -1090,7 +1253,9 @@ impl App {
 
         f.render_widget(
             Paragraph::new(vec![
-                Line::from(p.cwd.to_string_lossy().to_string()).fg(ACCENT).bold(),
+                Line::from(p.cwd.to_string_lossy().to_string())
+                    .fg(ACCENT)
+                    .bold(),
                 Line::from(format!("{} {}", p.audio_count, s.picker_audio_suffix)).fg(TEAL),
             ]),
             head,
@@ -1113,8 +1278,12 @@ impl App {
             })
             .collect();
         f.render_stateful_widget(
-            List::new(items)
-                .highlight_style(Style::new().bg(ACCENT).fg(Color::White).add_modifier(Modifier::BOLD)),
+            List::new(items).highlight_style(
+                Style::new()
+                    .bg(ACCENT)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
             list,
             &mut p.state,
         );
@@ -1122,8 +1291,15 @@ impl App {
 
         let label = s.picker_select;
         let bw = display_width(label) as u16;
-        hits.picker_select = Rect { x: button.x + (button.width.saturating_sub(bw)) / 2, width: bw.min(button.width), ..button };
-        f.render_widget(Paragraph::new(Span::styled(label, Style::new().fg(ACCENT).bold())), hits.picker_select);
+        hits.picker_select = Rect {
+            x: button.x + (button.width.saturating_sub(bw)) / 2,
+            width: bw.min(button.width),
+            ..button
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(label, Style::new().fg(ACCENT).bold())),
+            hits.picker_select,
+        );
     }
 }
 
@@ -1212,7 +1388,12 @@ mod tests {
     }
 
     fn button_center(app: &App, which: Click) -> (u16, u16) {
-        let (r, _) = app.hits.buttons.iter().find(|(_, c)| *c == which).expect("button drawn");
+        let (r, _) = app
+            .hits
+            .buttons
+            .iter()
+            .find(|(_, c)| *c == which)
+            .expect("button drawn");
         (r.x + r.width / 2, r.y)
     }
 
@@ -1256,13 +1437,28 @@ mod debug_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.mp3"), b"").unwrap();
-        let mut app = App::new(Some(dir.clone()), Config::default(), Box::new(FakeAudio::default()), Box::new(MemoryConfigStore::new(Config::default())));
+        let mut app = App::new(
+            Some(dir.clone()),
+            Config::default(),
+            Box::new(FakeAudio::default()),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
         app.play_selected();
         let mut t = Terminal::new(TestBackend::new(163, 28)).unwrap();
         t.draw(|f| app.draw(f)).unwrap();
-        for (r, c) in &app.hits.buttons { println!("{c:?} x={} y={} w={}", r.x, r.y, r.width); }
+        for (r, c) in &app.hits.buttons {
+            println!("{c:?} x={} y={} w={}", r.x, r.y, r.width);
+        }
         let buf = t.backend().buffer();
-        for y in 0..28 { let line: String = (0..163).map(|x| buf[(x, y)].symbol().to_string()).collect::<Vec<_>>().join(""); if line.contains("30%") || line.contains("100%") { println!("row {y}: {line}"); } }
+        for y in 0..28 {
+            let line: String = (0..163)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<Vec<_>>()
+                .join("");
+            if line.contains("30%") || line.contains("100%") {
+                println!("row {y}: {line}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

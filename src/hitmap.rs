@@ -17,6 +17,7 @@ pub enum Click {
     Next,
     StarCurrent,
     FavoriteKey,
+    CycleEqualizer,
     HelpKey,
     QuitKey,
     BackToLibrary,
@@ -65,7 +66,9 @@ impl HitMap {
             return if contains(self.picker_select, x, y) {
                 Some(HitTarget::PickerSelect)
             } else if contains(self.picker_list, x, y) {
-                Some(HitTarget::PickerRow(self.picker_offset + (y - self.picker_list.y) as usize))
+                Some(HitTarget::PickerRow(
+                    self.picker_offset + (y - self.picker_list.y) as usize,
+                ))
             } else {
                 None
             };
@@ -74,7 +77,9 @@ impl HitMap {
             return Some(HitTarget::Button(*c));
         }
         if contains(self.commands, x, y) {
-            return Some(HitTarget::CommandRow(self.commands_offset + (y - self.commands.y) as usize));
+            return Some(HitTarget::CommandRow(
+                self.commands_offset + (y - self.commands.y) as usize,
+            ));
         }
         if contains(self.gauge, x, y) {
             let frac = (x - self.gauge.x) as f64 / self.gauge.width.max(1) as f64;
@@ -84,7 +89,9 @@ impl HitMap {
             return Some(HitTarget::SettingsRow((y - self.settings_rows.y) as usize));
         }
         if contains(self.list, x, y) {
-            return Some(HitTarget::ListRow(self.list_offset + (y - self.list.y) as usize));
+            return Some(HitTarget::ListRow(
+                self.list_offset + (y - self.list.y) as usize,
+            ));
         }
         None
     }
@@ -95,7 +102,12 @@ mod tests {
     use super::*;
 
     fn r(x: u16, y: u16, w: u16, h: u16) -> Rect {
-        Rect { x, y, width: w, height: h }
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
     }
 
     #[test]
@@ -112,36 +124,56 @@ mod tests {
     #[test]
     fn earlier_buttons_win_when_regions_overlap() {
         let map = HitMap {
-            buttons: vec![(r(30, 1, 8, 1), Click::ClearSearch), (r(0, 1, 40, 1), Click::Search)],
+            buttons: vec![
+                (r(30, 1, 8, 1), Click::ClearSearch),
+                (r(0, 1, 40, 1), Click::Search),
+            ],
             ..Default::default()
         };
-        assert_eq!(map.hit_test(31, 1), Some(HitTarget::Button(Click::ClearSearch)));
+        assert_eq!(
+            map.hit_test(31, 1),
+            Some(HitTarget::Button(Click::ClearSearch))
+        );
         assert_eq!(map.hit_test(5, 1), Some(HitTarget::Button(Click::Search)));
     }
 
     #[test]
     fn list_rows_include_the_scroll_offset() {
-        let map = HitMap { list: r(2, 10, 30, 5), list_offset: 7, ..Default::default() };
+        let map = HitMap {
+            list: r(2, 10, 30, 5),
+            list_offset: 7,
+            ..Default::default()
+        };
         assert_eq!(map.hit_test(3, 10), Some(HitTarget::ListRow(7)));
         assert_eq!(map.hit_test(3, 13), Some(HitTarget::ListRow(10)));
     }
 
     #[test]
     fn command_rows_include_the_scroll_offset() {
-        let map = HitMap { commands: r(0, 4, 30, 6), commands_offset: 2, ..Default::default() };
+        let map = HitMap {
+            commands: r(0, 4, 30, 6),
+            commands_offset: 2,
+            ..Default::default()
+        };
         assert_eq!(map.hit_test(1, 6), Some(HitTarget::CommandRow(4)));
     }
 
     #[test]
     fn gauge_reports_the_fraction_clicked() {
-        let map = HitMap { gauge: r(10, 20, 40, 1), ..Default::default() };
+        let map = HitMap {
+            gauge: r(10, 20, 40, 1),
+            ..Default::default()
+        };
         assert_eq!(map.hit_test(10, 20), Some(HitTarget::Gauge(0.0)));
         assert_eq!(map.hit_test(30, 20), Some(HitTarget::Gauge(0.5)));
     }
 
     #[test]
     fn settings_rows_are_relative_to_the_panel() {
-        let map = HitMap { settings_rows: r(3, 12, 30, 4), ..Default::default() };
+        let map = HitMap {
+            settings_rows: r(3, 12, 30, 4),
+            ..Default::default()
+        };
         assert_eq!(map.hit_test(5, 14), Some(HitTarget::SettingsRow(2)));
     }
 
@@ -164,7 +196,10 @@ mod tests {
 
     #[test]
     fn clicks_outside_every_region_hit_nothing() {
-        let map = HitMap { list: r(5, 5, 10, 3), ..Default::default() };
+        let map = HitMap {
+            list: r(5, 5, 10, 3),
+            ..Default::default()
+        };
         assert_eq!(map.hit_test(0, 0), None);
         assert_eq!(map.hit_test(15, 5), None); // x is exclusive at the right edge
         assert_eq!(map.hit_test(5, 8), None); // y is exclusive at the bottom edge

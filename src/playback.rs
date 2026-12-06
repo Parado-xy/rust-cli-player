@@ -111,12 +111,19 @@ impl Playback {
         self.load(id, path_of)
     }
 
-    pub fn next(&mut self, auto: bool, visible: &[usize], path_of: &dyn Fn(usize) -> PathBuf) -> Step {
+    pub fn next(
+        &mut self,
+        auto: bool,
+        visible: &[usize],
+        path_of: &dyn Fn(usize) -> PathBuf,
+    ) -> Step {
         if visible.is_empty() {
             return Step::Idle;
         }
         let len = visible.len();
-        let pos = self.current.and_then(|c| visible.iter().position(|&i| i == c));
+        let pos = self
+            .current
+            .and_then(|c| visible.iter().position(|&i| i == c));
         if auto && self.repeat == Repeat::One {
             if let Some(p) = pos {
                 return self.start(visible[p], path_of);
@@ -190,6 +197,10 @@ impl Playback {
             self.backend.pause();
         }
         true
+    }
+
+    pub fn set_equalizer(&mut self, preset: Option<&crate::eq::EqPreset>) {
+        self.backend.set_equalizer(preset);
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -293,7 +304,9 @@ mod tests {
         p.start(0, &path_of);
         for _ in 0..50 {
             let before = p.current();
-            let Step::Played(id) = p.next(false, &ALL, &path_of) else { panic!() };
+            let Step::Played(id) = p.next(false, &ALL, &path_of) else {
+                panic!()
+            };
             assert_ne!(Some(id), before);
         }
     }
@@ -333,7 +346,10 @@ mod tests {
         assert_eq!(p.tick(&ALL, &path_of), None);
         // Finish the track through the controller's own backend.
         p.backend = {
-            Box::new(FakeAudio { finished: true, ..FakeAudio::default() })
+            Box::new(FakeAudio {
+                finished: true,
+                ..FakeAudio::default()
+            })
         };
         assert_eq!(p.tick(&ALL, &path_of), Some(Step::Played(1)));
     }
@@ -341,7 +357,10 @@ mod tests {
     #[test]
     fn failed_load_keeps_the_current_track() {
         let mut p = Playback::new(
-            Box::new(FakeAudio { broken: vec![path_of(1)], ..Default::default() }),
+            Box::new(FakeAudio {
+                broken: vec![path_of(1)],
+                ..Default::default()
+            }),
             1.0,
             Repeat::All,
             false,

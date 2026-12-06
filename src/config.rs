@@ -87,7 +87,9 @@ impl Config {
     pub fn parse(text: &str) -> Self {
         let mut c = Config::default();
         for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let v = v.trim();
             match k.trim() {
                 "dir" if !v.is_empty() => c.dir = Some(PathBuf::from(v)),
@@ -239,7 +241,9 @@ pub struct MemoryConfigStore {
 
 impl MemoryConfigStore {
     pub fn new(initial: Config) -> Self {
-        Self { saved: std::cell::RefCell::new(initial) }
+        Self {
+            saved: std::cell::RefCell::new(initial),
+        }
     }
 
     #[cfg(test)]
@@ -316,7 +320,9 @@ mod tests {
         let c = Config::parse(&text);
         assert_eq!(c.history.len(), HISTORY_LIMIT);
         let big = Config {
-            history: (0..50).map(|i| PathBuf::from(format!("/m/{i}.mp3"))).collect(),
+            history: (0..50)
+                .map(|i| PathBuf::from(format!("/m/{i}.mp3")))
+                .collect(),
             ..Config::default()
         };
         assert_eq!(big.serialize().matches("hist=").count(), HISTORY_LIMIT);
@@ -325,7 +331,10 @@ mod tests {
     #[test]
     fn each_language_survives_a_round_trip() {
         for lang in [Lang::En, Lang::Fr, Lang::Es, Lang::Zh] {
-            let c = Config { lang, ..Config::default() };
+            let c = Config {
+                lang,
+                ..Config::default()
+            };
             assert_eq!(Config::parse(&c.serialize()).lang, lang);
         }
     }
@@ -341,7 +350,10 @@ mod tests {
     fn file_store_saves_and_loads_and_leaves_no_temp_file() {
         let dir = temp_dir("file");
         let store = FileConfigStore::at(dir.join("nested").join("config"));
-        let cfg = Config { dir: Some(dir.clone()), ..sample() };
+        let cfg = Config {
+            dir: Some(dir.clone()),
+            ..sample()
+        };
         store.save(&cfg);
         let loaded = store.load();
         assert_eq!(loaded.dir, Some(dir.clone()));
@@ -353,7 +365,10 @@ mod tests {
     #[test]
     fn file_store_missing_file_gives_defaults() {
         let dir = temp_dir("missing");
-        assert_eq!(FileConfigStore::at(dir.join("nope")).load(), Config::default());
+        assert_eq!(
+            FileConfigStore::at(dir.join("nope")).load(),
+            Config::default()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -361,7 +376,10 @@ mod tests {
     fn file_store_forgets_a_vanished_music_folder() {
         let dir = temp_dir("gone");
         let store = FileConfigStore::at(dir.join("config"));
-        store.save(&Config { dir: Some(dir.join("deleted")), ..Config::default() });
+        store.save(&Config {
+            dir: Some(dir.join("deleted")),
+            ..Config::default()
+        });
         assert_eq!(store.load().dir, None);
         let _ = fs::remove_dir_all(&dir);
     }

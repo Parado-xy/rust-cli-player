@@ -461,7 +461,8 @@ mod tests {
 
     #[test]
     fn parse_json_rejects_invalid_band_type_or_frequency() {
-        let bad_type = r#"[{"name":"Bad","bands":[{"type":99,"frequency":1000,"q":1.0,"gain":0.0}]}]"#;
+        let bad_type =
+            r#"[{"name":"Bad","bands":[{"type":99,"frequency":1000,"q":1.0,"gain":0.0}]}]"#;
         assert!(matches!(
             parse_json_presets(bad_type, "bad.json"),
             Err(ImportError::InvalidBand(_))
@@ -527,8 +528,8 @@ mod tests {
 
     #[test]
     fn real_community_json_and_legacy_presets_if_present() {
-        let pack_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/community/PA-CEQ-3.01.json");
+        let pack_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/EQ-presets/community/PA-CEQ-3.01.json");
         if !pack_path.exists() {
             return;
         }
@@ -558,7 +559,9 @@ mod tests {
         let total = count_sqlite_presets(&db_path).unwrap();
         assert_eq!(total, 20_531);
 
-        assert!(search_sqlite_presets(&db_path, "Salnotes", 0).unwrap().is_empty());
+        assert!(search_sqlite_presets(&db_path, "Salnotes", 0)
+            .unwrap()
+            .is_empty());
 
         let hits = search_sqlite_presets(&db_path, "Salnotes Zero", 10).unwrap();
         assert!(!hits.is_empty());

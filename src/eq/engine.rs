@@ -195,8 +195,8 @@ impl Equalizer {
         } else {
             self.no_dvc_headroom_mb
         };
-        let target = mb_to_linear(self.preamp_mb + headroom + self.track_rg_mb)
-            * self.track_volume_linear;
+        let target =
+            mb_to_linear(self.preamp_mb + headroom + self.track_rg_mb) * self.track_volume_linear;
         self.input_ramp.set_target(target);
     }
 
@@ -582,7 +582,7 @@ mod tests {
         stereo[1] = 1.0;
         eq.process(&mut stereo);
         // Both channels must match identically in graphic mode.
-        for frame in stereo.chunks_exact(2) {
+        for frame in stereo.as_chunks::<2>().0 {
             assert!((frame[0] - frame[1]).abs() < 1e-7, "{frame:?}");
         }
         // Compare against a 1-band parallel-only engine to confirm the peaking band was skipped.
@@ -596,7 +596,7 @@ mod tests {
         let mut mono = vec![0.0_f32; 8];
         mono[0] = 1.0;
         ref_eq.process(&mut mono);
-        for (i, frame) in stereo.chunks_exact(2).enumerate() {
+        for (i, frame) in stereo.as_chunks::<2>().0.iter().enumerate() {
             assert!((frame[0] - mono[i]).abs() < 1e-7, "frame {i}");
         }
     }

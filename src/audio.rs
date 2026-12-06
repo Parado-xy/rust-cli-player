@@ -70,12 +70,7 @@ fn mp4_mvhd_duration(path: &Path) -> Option<Duration> {
     let mut f = File::open(path).ok()?;
     let file_len = f.metadata().ok()?.len();
 
-    fn find_box(
-        f: &mut File,
-        mut pos: u64,
-        end: u64,
-        target: &[u8; 4],
-    ) -> Option<(u64, u64)> {
+    fn find_box(f: &mut File, mut pos: u64, end: u64, target: &[u8; 4]) -> Option<(u64, u64)> {
         let mut hdr = [0u8; 16];
         while pos + 8 <= end {
             f.seek(SeekFrom::Start(pos)).ok()?;

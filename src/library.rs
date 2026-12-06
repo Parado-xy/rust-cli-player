@@ -29,8 +29,14 @@ pub fn scan(dir: &Path) -> std::io::Result<Vec<Song>> {
         .map(|e| e.path())
         .filter(|p| is_audio(p))
         .map(|p| Song {
-            title: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-            ext: p.extension().map(|s| s.to_string_lossy().to_uppercase()).unwrap_or_default(),
+            title: p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            ext: p
+                .extension()
+                .map(|s| s.to_string_lossy().to_uppercase())
+                .unwrap_or_default(),
             path: p,
         })
         .collect();
@@ -85,7 +91,11 @@ impl LibraryView {
     /// Recompute `visible` for the current view and search text.
     /// A query starting with `/` is a command, not a search, and filters nothing.
     pub fn refilter(&mut self, query: &str) {
-        let q = if query.starts_with('/') { String::new() } else { query.to_lowercase() };
+        let q = if query.starts_with('/') {
+            String::new()
+        } else {
+            query.to_lowercase()
+        };
         let base: Vec<usize> = match self.view {
             View::Library | View::Settings => (0..self.songs.len()).collect(),
             View::Favorites => (0..self.songs.len())
@@ -101,7 +111,11 @@ impl LibraryView {
             .into_iter()
             .filter(|&i| q.is_empty() || self.songs[i].title.to_lowercase().contains(&q))
             .collect();
-        self.list_state.select(if self.visible.is_empty() { None } else { Some(0) });
+        self.list_state.select(if self.visible.is_empty() {
+            None
+        } else {
+            Some(0)
+        });
         *self.list_state.offset_mut() = 0;
     }
 
@@ -119,7 +133,8 @@ impl LibraryView {
         }
         let len = self.visible.len() as isize;
         let cur = self.list_state.selected().unwrap_or(0) as isize;
-        self.list_state.select(Some((cur + delta).rem_euclid(len) as usize));
+        self.list_state
+            .select(Some((cur + delta).rem_euclid(len) as usize));
     }
 
     pub fn select_first(&mut self) {
@@ -143,7 +158,9 @@ impl LibraryView {
 
     /// The track under the highlight, if any.
     pub fn selected_id(&self) -> Option<usize> {
-        self.list_state.selected().and_then(|s| self.visible.get(s).copied())
+        self.list_state
+            .selected()
+            .and_then(|s| self.visible.get(s).copied())
     }
 
     pub fn toggle_favorite(&mut self, id: usize, query: &str) {
@@ -170,7 +187,11 @@ mod tests {
     use super::*;
 
     fn song(name: &str) -> Song {
-        Song { title: name.into(), ext: "MP3".into(), path: PathBuf::from(format!("/m/{name}.mp3")) }
+        Song {
+            title: name.into(),
+            ext: "MP3".into(),
+            path: PathBuf::from(format!("/m/{name}.mp3")),
+        }
     }
 
     fn lib() -> LibraryView {
@@ -221,7 +242,11 @@ mod tests {
     #[test]
     fn history_view_follows_play_order_and_skips_missing_tracks() {
         let mut l = lib();
-        l.history = vec![PathBuf::from("/m/gamma.mp3"), PathBuf::from("/m/gone.mp3"), PathBuf::from("/m/alpha.mp3")];
+        l.history = vec![
+            PathBuf::from("/m/gamma.mp3"),
+            PathBuf::from("/m/gone.mp3"),
+            PathBuf::from("/m/alpha.mp3"),
+        ];
         l.set_view(View::History, "");
         assert_eq!(l.visible, vec![2, 0]);
     }
@@ -264,8 +289,13 @@ mod tests {
         l.record_played(0);
         l.record_played(1);
         l.record_played(0);
-        assert_eq!(l.history, vec![PathBuf::from("/m/alpha.mp3"), PathBuf::from("/m/beta.mp3")]);
-        l.history = (0..HISTORY_LIMIT).map(|i| PathBuf::from(format!("/x/{i}"))).collect();
+        assert_eq!(
+            l.history,
+            vec![PathBuf::from("/m/alpha.mp3"), PathBuf::from("/m/beta.mp3")]
+        );
+        l.history = (0..HISTORY_LIMIT)
+            .map(|i| PathBuf::from(format!("/x/{i}")))
+            .collect();
         l.record_played(2);
         assert_eq!(l.history.len(), HISTORY_LIMIT);
         assert_eq!(l.history[0], PathBuf::from("/m/gamma.mp3"));

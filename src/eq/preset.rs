@@ -117,11 +117,7 @@ pub struct DecodedPreset {
 impl DecodedPreset {
     /// Headroom (millibels, `-2400..=0`) that cancels the largest positive band boost.
     pub fn headroom_mb(&self) -> f32 {
-        let peak = self
-            .bands
-            .iter()
-            .map(|b| b.gain_db)
-            .fold(0.0_f32, f32::max);
+        let peak = self.bands.iter().map(|b| b.gain_db).fold(0.0_f32, f32::max);
         (-peak * 100.0).clamp(-2400.0, 0.0)
     }
 }
@@ -220,11 +216,7 @@ pub fn decode_pap1_blob(
 /// and `graphic_band_q(n)` for type `2`).
 pub fn decode_pap1_blob_auto(blob: &[u8]) -> Result<DecodedPreset, PresetDecodeError> {
     let mut preset = decode_pap1_blob(blob, f32::NAN)?;
-    let graphic_count = preset
-        .bands
-        .iter()
-        .filter(|b| b.band.r#type == 2)
-        .count();
+    let graphic_count = preset.bands.iter().filter(|b| b.band.r#type == 2).count();
     let default_graphic_q = if graphic_count > 0 {
         graphic_band_q(graphic_count)
     } else {

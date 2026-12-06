@@ -26,9 +26,17 @@ impl App {
             } else {
                 self.theme.border_muted
             })
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            )
             .title(Line::from(" EQUALIZER ").fg(self.theme.teal).bold())
-            .title(Line::from(format!(" {eq_name} ")).fg(self.theme.accent).right_aligned());
+            .title(
+                Line::from(format!(" {eq_name} "))
+                    .fg(self.theme.accent)
+                    .right_aligned(),
+            );
         let eq_in = eq_block.inner(area);
         f.render_widget(eq_block, area);
         if eq_in.height < 8 || eq_in.width < 24 {
@@ -125,14 +133,30 @@ impl App {
         ]));
         eq_lines.push(Line::from(""));
         let lmt_pill = if self.eq_limiter {
-            Span::styled(" [L] LMT ON ", Style::new().fg(self.theme.bg_base).bg(self.theme.emerald).bold())
+            Span::styled(
+                " [L] LMT ON ",
+                Style::new()
+                    .fg(self.theme.bg_base)
+                    .bg(self.theme.emerald)
+                    .bold(),
+            )
         } else {
-            Span::styled(" [L] LMT OFF ", Style::new().fg(self.theme.text_muted).bg(self.theme.bg_highlight))
+            Span::styled(
+                " [L] LMT OFF ",
+                Style::new()
+                    .fg(self.theme.text_muted)
+                    .bg(self.theme.bg_highlight),
+            )
         };
         let btn_line_idx = eq_lines.len() as u16;
         eq_lines.push(Line::from(vec![
             Span::raw(" "),
-            Span::styled(" [P] Presets ", Style::new().fg(self.theme.text_primary).bg(self.theme.bg_highlight)),
+            Span::styled(
+                " [P] Presets ",
+                Style::new()
+                    .fg(self.theme.text_primary)
+                    .bg(self.theme.bg_highlight),
+            ),
             Span::raw(" "),
             lmt_pill,
         ]));
@@ -227,8 +251,16 @@ impl App {
             .results
             .iter()
             .map(|item| {
-                let mode = if item.preset.parametric { "PARAM" } else { "GRAPH" };
-                let mode_col = if item.preset.parametric { t.accent } else { t.teal };
+                let mode = if item.preset.parametric {
+                    "PARAM"
+                } else {
+                    "GRAPH"
+                };
+                let mode_col = if item.preset.parametric {
+                    t.accent
+                } else {
+                    t.teal
+                };
                 let right = format!(" {} ({}b) ", mode, item.preset.bands.len());
                 let room = inner_w.saturating_sub(right.len() + 2);
                 let mut name: String = item.name.chars().take(room).collect();

@@ -159,13 +159,21 @@ mod tests {
         // Drive 2.0 (+6 dB) for 512 frames (~10.7 ms): attack (~5.33 ms) reaches 0.5 gain.
         let mut hot = vec![2.0_f32; 512 * 2];
         lim.process(&mut hot);
-        assert!((lim.current_gain() - 0.5).abs() < 1e-6, "gain={}", lim.current_gain());
+        assert!(
+            (lim.current_gain() - 0.5).abs() < 1e-6,
+            "gain={}",
+            lim.current_gain()
+        );
         assert!((*hot.last().unwrap() - 1.0).abs() < 1e-6);
 
         // Follow with silence for 20,000 frames (~416 ms): release (~341 ms) recovers to 1.0.
         let mut quiet = vec![0.0_f32; 20_000 * 2];
         lim.process(&mut quiet);
-        assert!((lim.current_gain() - 1.0).abs() < 1e-6, "gain={}", lim.current_gain());
+        assert!(
+            (lim.current_gain() - 1.0).abs() < 1e-6,
+            "gain={}",
+            lim.current_gain()
+        );
     }
 
     #[test]

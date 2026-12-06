@@ -23,13 +23,55 @@ pub struct CmdItem {
 }
 
 pub const COMMANDS: &[CmdItem] = &[
-    CmdItem { tag: |s| s.tag_settings, name: "settings", desc: |s| s.cmd_settings, cmd: Cmd::Settings, color: TEAL },
-    CmdItem { tag: |s| s.tag_favorites, name: "favorites", desc: |s| s.cmd_favorites, cmd: Cmd::Favorites, color: AMBER },
-    CmdItem { tag: |s| s.tag_history, name: "history", desc: |s| s.cmd_history, cmd: Cmd::History, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "library", desc: |s| s.cmd_library, cmd: Cmd::Library, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "folder", desc: |s| s.cmd_folder, cmd: Cmd::Folder, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "clear", desc: |s| s.cmd_clear, cmd: Cmd::Clear, color: TEAL },
-    CmdItem { tag: |s| s.tag_cmd, name: "help", desc: |s| s.cmd_help, cmd: Cmd::Help, color: TEAL },
+    CmdItem {
+        tag: |s| s.tag_settings,
+        name: "settings",
+        desc: |s| s.cmd_settings,
+        cmd: Cmd::Settings,
+        color: TEAL,
+    },
+    CmdItem {
+        tag: |s| s.tag_favorites,
+        name: "favorites",
+        desc: |s| s.cmd_favorites,
+        cmd: Cmd::Favorites,
+        color: AMBER,
+    },
+    CmdItem {
+        tag: |s| s.tag_history,
+        name: "history",
+        desc: |s| s.cmd_history,
+        cmd: Cmd::History,
+        color: TEAL,
+    },
+    CmdItem {
+        tag: |s| s.tag_cmd,
+        name: "library",
+        desc: |s| s.cmd_library,
+        cmd: Cmd::Library,
+        color: TEAL,
+    },
+    CmdItem {
+        tag: |s| s.tag_cmd,
+        name: "folder",
+        desc: |s| s.cmd_folder,
+        cmd: Cmd::Folder,
+        color: TEAL,
+    },
+    CmdItem {
+        tag: |s| s.tag_cmd,
+        name: "clear",
+        desc: |s| s.cmd_clear,
+        cmd: Cmd::Clear,
+        color: TEAL,
+    },
+    CmdItem {
+        tag: |s| s.tag_cmd,
+        name: "help",
+        desc: |s| s.cmd_help,
+        cmd: Cmd::Help,
+        color: TEAL,
+    },
 ];
 
 pub struct CommandPalette {
@@ -54,7 +96,9 @@ impl CommandPalette {
         let q = query.trim_start_matches('/').to_lowercase();
         COMMANDS
             .iter()
-            .filter(|c| q.is_empty() || c.name.contains(&q) || (c.desc)(s).to_lowercase().contains(&q))
+            .filter(|c| {
+                q.is_empty() || c.name.contains(&q) || (c.desc)(s).to_lowercase().contains(&q)
+            })
             .collect()
     }
 
@@ -65,7 +109,8 @@ impl CommandPalette {
             return;
         }
         let cur = self.state.selected().unwrap_or(0) as isize;
-        self.state.select(Some((cur + delta).rem_euclid(len) as usize));
+        self.state
+            .select(Some((cur + delta).rem_euclid(len) as usize));
     }
 
     /// The highlighted command, if it is still among the matches.

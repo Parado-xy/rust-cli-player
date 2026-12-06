@@ -286,7 +286,10 @@ impl App {
             return;
         };
         self.lib.select_track(id);
-        match self.pb.restore_paused(id, position, &|i| self.lib.path_of(i)) {
+        match self
+            .pb
+            .restore_paused(id, position, &|i| self.lib.path_of(i))
+        {
             Step::Played(_) => {
                 self.message = None;
                 self.save_config();
@@ -510,10 +513,7 @@ impl App {
     }
 
     fn confirm_selected_eq(&mut self) {
-        let picked = self
-            .eq_browser
-            .as_ref()
-            .and_then(|b| b.selected().cloned());
+        let picked = self.eq_browser.as_ref().and_then(|b| b.selected().cloned());
         if let Some(p) = picked {
             if p.source == "Built-in" {
                 if let Some(idx) = eq::preset_index_by_name(&p.name) {
@@ -1062,7 +1062,6 @@ impl App {
             _ => {}
         }
     }
-
 }
 
 fn run_app(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
@@ -1329,11 +1328,17 @@ mod tests {
         draw(&mut app);
         for expected in [1, 2, 3, 4, 4] {
             wheel(&mut app, true);
-            assert_eq!(app.eq_browser.as_ref().unwrap().state.selected(), Some(expected));
+            assert_eq!(
+                app.eq_browser.as_ref().unwrap().state.selected(),
+                Some(expected)
+            );
         }
         for expected in [3, 2, 1, 0, 0] {
             wheel(&mut app, false);
-            assert_eq!(app.eq_browser.as_ref().unwrap().state.selected(), Some(expected));
+            assert_eq!(
+                app.eq_browser.as_ref().unwrap().state.selected(),
+                Some(expected)
+            );
         }
         app.eq_browser = None;
 
@@ -1579,7 +1584,10 @@ mod tests {
             .as_ref()
             .and_then(|b| b.selected())
             .map(|p| (p.name.clone(), p.preset.clone()));
-        assert_eq!(selected, Some(("My Custom Studio EQ".into(), custom_preset)));
+        assert_eq!(
+            selected,
+            Some(("My Custom Studio EQ".into(), custom_preset))
+        );
 
         // Cycling EQ to Off clears the persisted EQ on save.
         restarted.cancel_eq_browser();

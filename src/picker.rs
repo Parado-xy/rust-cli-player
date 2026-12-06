@@ -120,7 +120,9 @@ impl Picker {
                 self.show_hidden = !self.show_hidden;
                 self.reload();
             }
-            KeyCode::Char(' ') | KeyCode::Char('c') => return PickerOutcome::Choose(self.cwd.clone()),
+            KeyCode::Char(' ') | KeyCode::Char('c') => {
+                return PickerOutcome::Choose(self.cwd.clone())
+            }
             _ => {}
         }
         PickerOutcome::None
@@ -132,7 +134,9 @@ impl Picker {
             return;
         }
         self.state.select(Some(pos));
-        let dbl = self.last_click.is_some_and(|(t, i)| i == pos && t.elapsed() < DOUBLE_CLICK);
+        let dbl = self
+            .last_click
+            .is_some_and(|(t, i)| i == pos && t.elapsed() < DOUBLE_CLICK);
         if dbl {
             self.enter_selected();
             self.last_click = None;
@@ -150,7 +154,8 @@ mod tests {
 
     impl Tree {
         fn new(tag: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("musicbox-picker-{tag}-{}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("musicbox-picker-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(root.join("Beta")).unwrap();
             fs::create_dir_all(root.join("alpha")).unwrap();
@@ -204,9 +209,18 @@ mod tests {
     fn space_chooses_the_current_folder_and_escape_cancels() {
         let t = Tree::new("choose");
         let mut p = Picker::new(t.0.clone());
-        assert_eq!(p.on_key(KeyCode::Char(' '), Path::new("/")), PickerOutcome::Choose(t.0.clone()));
-        assert_eq!(p.on_key(KeyCode::Esc, Path::new("/")), PickerOutcome::Cancel);
-        assert_eq!(p.on_key(KeyCode::Char('x'), Path::new("/")), PickerOutcome::None);
+        assert_eq!(
+            p.on_key(KeyCode::Char(' '), Path::new("/")),
+            PickerOutcome::Choose(t.0.clone())
+        );
+        assert_eq!(
+            p.on_key(KeyCode::Esc, Path::new("/")),
+            PickerOutcome::Cancel
+        );
+        assert_eq!(
+            p.on_key(KeyCode::Char('x'), Path::new("/")),
+            PickerOutcome::None
+        );
     }
 
     #[test]

@@ -27,7 +27,11 @@ pub struct SettingsPanel {
 
 impl SettingsPanel {
     pub fn row_count(&self) -> usize {
-        if self.tab == 0 { 8 } else { 3 }
+        if self.tab == 0 {
+            8
+        } else {
+            3
+        }
     }
 
     pub fn reset_row(&mut self) {
@@ -96,7 +100,10 @@ mod tests {
 
     #[test]
     fn switching_tab_resets_the_row() {
-        let mut s = SettingsPanel { row: 3, ..SettingsPanel::default() };
+        let mut s = SettingsPanel {
+            row: 3,
+            ..SettingsPanel::default()
+        };
         s.toggle_tab();
         assert_eq!((s.tab, s.row), (1, 0));
         s.toggle_tab();
@@ -139,9 +146,13 @@ mod tests {
             assert_eq!(s.action(1), Some(a));
         }
         s.set_tab(1);
-        for (row, a) in [SettingAction::OpenFolder, SettingAction::ClearHistory, SettingAction::ClearFavorites]
-            .into_iter()
-            .enumerate()
+        for (row, a) in [
+            SettingAction::OpenFolder,
+            SettingAction::ClearHistory,
+            SettingAction::ClearFavorites,
+        ]
+        .into_iter()
+        .enumerate()
         {
             s.row = row;
             assert_eq!(s.action(1), Some(a));
@@ -150,7 +161,10 @@ mod tests {
 
     #[test]
     fn direction_flips_volume_and_language() {
-        let mut s = SettingsPanel { row: 2, ..SettingsPanel::default() };
+        let mut s = SettingsPanel {
+            row: 2,
+            ..SettingsPanel::default()
+        };
         assert_eq!(s.action(-1), Some(SettingAction::Volume(-0.05)));
         s.row = 3;
         assert_eq!(s.action(-1), Some(SettingAction::Language(-1)));

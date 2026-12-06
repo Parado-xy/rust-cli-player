@@ -62,7 +62,11 @@ impl App {
 
         // Fill full screen with deep dark canvas so it looks modern even in light terminals.
         f.render_widget(
-            Block::default().style(Style::new().bg(self.theme.bg_base).fg(self.theme.text_primary)),
+            Block::default().style(
+                Style::new()
+                    .bg(self.theme.bg_base)
+                    .fg(self.theme.text_primary),
+            ),
             area,
         );
 
@@ -112,11 +116,8 @@ impl App {
             body
         };
 
-        let [search, main] = Layout::vertical([
-            Constraint::Length(3),
-            Constraint::Min(5),
-        ])
-        .areas(center_area);
+        let [search, main] =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(5)]).areas(center_area);
 
         self.draw_search(f, &mut hits, search);
         if self.is_slash_mode() {
@@ -148,7 +149,11 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(self.theme.border_muted)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary));
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            );
         let inner = block.inner(area);
         f.render_widget(block, area);
         if inner.height < 4 || inner.width < 10 {
@@ -181,7 +186,9 @@ impl App {
                 "♪",
                 s.view_library,
                 Some(self.lib.songs.len()),
-                self.lib.view == View::Library && !self.is_slash_mode() && self.eq_browser.is_none(),
+                self.lib.view == View::Library
+                    && !self.is_slash_mode()
+                    && self.eq_browser.is_none(),
                 Click::NavLibrary,
             ),
             (
@@ -252,11 +259,32 @@ impl App {
 
             let line = if active {
                 Line::from(vec![
-                    Span::styled(prefix, Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight).bold()),
-                    Span::styled(format!(" {icon} "), Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight).bold()),
-                    Span::styled(label, Style::new().fg(self.theme.text_primary).bg(self.theme.bg_highlight).bold()),
+                    Span::styled(
+                        prefix,
+                        Style::new()
+                            .fg(self.theme.teal)
+                            .bg(self.theme.bg_highlight)
+                            .bold(),
+                    ),
+                    Span::styled(
+                        format!(" {icon} "),
+                        Style::new()
+                            .fg(self.theme.teal)
+                            .bg(self.theme.bg_highlight)
+                            .bold(),
+                    ),
+                    Span::styled(
+                        label,
+                        Style::new()
+                            .fg(self.theme.text_primary)
+                            .bg(self.theme.bg_highlight)
+                            .bold(),
+                    ),
                     Span::styled(" ".repeat(pad), Style::new().bg(self.theme.bg_highlight)),
-                    Span::styled(format!("{cnt_str} "), Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight)),
+                    Span::styled(
+                        format!("{cnt_str} "),
+                        Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight),
+                    ),
                 ])
             } else {
                 Line::from(vec![
@@ -264,7 +292,10 @@ impl App {
                     Span::styled(format!(" {icon} "), Style::new().fg(self.theme.text_muted)),
                     Span::styled(label, Style::new().fg(self.theme.text_primary)),
                     Span::raw(" ".repeat(pad)),
-                    Span::styled(format!("{cnt_str} "), Style::new().fg(self.theme.text_muted)),
+                    Span::styled(
+                        format!("{cnt_str} "),
+                        Style::new().fg(self.theme.text_muted),
+                    ),
                 ])
             };
             f.render_widget(Paragraph::new(line), row_rect);
@@ -274,12 +305,20 @@ impl App {
     fn draw_search(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let active = self.focus == Focus::Search;
-        let border = if active { self.theme.teal } else { self.theme.border_muted };
+        let border = if active {
+            self.theme.teal
+        } else {
+            self.theme.border_muted
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(border)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary));
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            );
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -331,7 +370,11 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(self.theme.accent)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            )
             .title(Line::from(" COMMANDS ").fg(self.theme.accent).bold());
         hits.commands = block.inner(area);
 
@@ -395,8 +438,16 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(border)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
-            .title(Line::from(format!(" {title} ")).fg(self.theme.text_primary).bold())
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            )
+            .title(
+                Line::from(format!(" {title} "))
+                    .fg(self.theme.text_primary)
+                    .bold(),
+            )
             .title(Line::from(count).fg(self.theme.teal).bold().right_aligned());
         if self.lib.view != View::Library {
             block = block.title_bottom(
@@ -475,9 +526,15 @@ impl App {
                     Span::raw(" ")
                 };
                 let num = if playing {
-                    Span::styled(live_eq_icon.clone(), Style::new().fg(self.theme.emerald).bold())
+                    Span::styled(
+                        live_eq_icon.clone(),
+                        Style::new().fg(self.theme.emerald).bold(),
+                    )
                 } else {
-                    Span::styled(format!("{:>3} ", row_idx + 1), Style::new().fg(self.theme.text_muted))
+                    Span::styled(
+                        format!("{:>3} ", row_idx + 1),
+                        Style::new().fg(self.theme.text_muted),
+                    )
                 };
                 let star = if fav {
                     Span::styled("★ ", Style::new().fg(self.theme.amber))
@@ -543,8 +600,16 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(self.theme.accent)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
-            .title(Line::from(format!(" {} ", s.settings_title)).fg(self.theme.accent).bold())
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            )
+            .title(
+                Line::from(format!(" {} ", s.settings_title))
+                    .fg(self.theme.accent)
+                    .bold(),
+            )
             .title_bottom(
                 Line::from(format!(" {} ", s.settings_hint))
                     .fg(self.theme.text_muted)
@@ -562,12 +627,18 @@ impl App {
 
         // Tabs
         let t0 = if self.settings.tab == 0 {
-            Span::styled(s.tab_playback, Style::new().fg(self.theme.teal).bold().underlined())
+            Span::styled(
+                s.tab_playback,
+                Style::new().fg(self.theme.teal).bold().underlined(),
+            )
         } else {
             Span::styled(s.tab_playback, Style::new().dark_gray())
         };
         let t1 = if self.settings.tab == 1 {
-            Span::styled(s.tab_library, Style::new().fg(self.theme.teal).bold().underlined())
+            Span::styled(
+                s.tab_library,
+                Style::new().fg(self.theme.teal).bold().underlined(),
+            )
         } else {
             Span::styled(s.tab_library, Style::new().dark_gray())
         };
@@ -702,7 +773,11 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(self.theme.border_muted)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary));
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            );
         let inner = block.inner(area);
         f.render_widget(block, area);
         if inner.height < 2 || inner.width < 20 {
@@ -736,12 +811,21 @@ impl App {
                 Line::from(vec![
                     Span::styled(
                         if playing { " ♪ " } else { " ❚❚ " },
-                        Style::new().fg(if playing { self.theme.emerald } else { self.theme.amber }).bold(),
+                        Style::new()
+                            .fg(if playing {
+                                self.theme.emerald
+                            } else {
+                                self.theme.amber
+                            })
+                            .bold(),
                     ),
                     Span::styled(title, Style::new().fg(self.theme.text_primary).bold()),
                 ]),
                 Line::from(vec![
-                    Span::styled(format!("   {} ", song.ext), Style::new().fg(self.theme.teal)),
+                    Span::styled(
+                        format!("   {} ", song.ext),
+                        Style::new().fg(self.theme.teal),
+                    ),
                     Span::styled(
                         if playing { "• Playing" } else { "• Paused" },
                         Style::new().fg(self.theme.text_muted),
@@ -751,8 +835,14 @@ impl App {
             f.render_widget(Paragraph::new(info), left_c);
         } else {
             let idle = vec![
-                Line::from(Span::styled(" ♪ MusicBox", Style::new().fg(self.theme.text_muted).bold())),
-                Line::from(Span::styled("   Ready", Style::new().fg(self.theme.border_muted))),
+                Line::from(Span::styled(
+                    " ♪ MusicBox",
+                    Style::new().fg(self.theme.text_muted).bold(),
+                )),
+                Line::from(Span::styled(
+                    "   Ready",
+                    Style::new().fg(self.theme.border_muted),
+                )),
             ];
             f.render_widget(Paragraph::new(idle), left_c);
         }
@@ -765,7 +855,11 @@ impl App {
             .pb
             .current()
             .is_some_and(|i| self.lib.favorites.contains(&self.lib.songs[i].path));
-        let shuf_col = if self.pb.shuffle { self.theme.teal } else { self.theme.text_muted };
+        let shuf_col = if self.pb.shuffle {
+            self.theme.teal
+        } else {
+            self.theme.text_muted
+        };
         let rep_col = match self.pb.repeat {
             playback::Repeat::Off => self.theme.text_muted,
             _ => self.theme.teal,
@@ -781,19 +875,36 @@ impl App {
             (
                 if playing { " ❚❚ " } else { " ▶  " },
                 Click::PlayPause,
-                if playing { self.theme.emerald } else { self.theme.teal },
+                if playing {
+                    self.theme.emerald
+                } else {
+                    self.theme.teal
+                },
                 4,
             ),
             ("▶|", Click::Next, self.theme.text_primary, 2),
-            (rep_lbl.trim_end(), Click::CycleRepeat, rep_col, rep_lbl.trim_end().chars().count() as u16),
+            (
+                rep_lbl.trim_end(),
+                Click::CycleRepeat,
+                rep_col,
+                rep_lbl.trim_end().chars().count() as u16,
+            ),
             (
                 if fav { "★" } else { "☆" },
                 Click::StarCurrent,
-                if fav { self.theme.amber } else { self.theme.text_muted },
+                if fav {
+                    self.theme.amber
+                } else {
+                    self.theme.text_muted
+                },
                 1,
             ),
         ];
-        let total_ctrl_w: u16 = controls.iter().map(|(_, _, _, w)| w + 2).sum::<u16>().saturating_sub(2);
+        let total_ctrl_w: u16 = controls
+            .iter()
+            .map(|(_, _, _, w)| w + 2)
+            .sum::<u16>()
+            .saturating_sub(2);
         let mut cx = ctrl_r.x + ctrl_r.width.saturating_sub(total_ctrl_w) / 2;
         let mut ctrl_spans = vec![];
         for (idx, (lbl, click, col, w)) in controls.into_iter().enumerate() {
@@ -851,7 +962,8 @@ impl App {
             width: bar_w as u16,
             height: 1,
         };
-        let filled = ((ratio * bar_w.saturating_sub(1) as f64).round() as usize).min(bar_w.saturating_sub(1));
+        let filled = ((ratio * bar_w.saturating_sub(1) as f64).round() as usize)
+            .min(bar_w.saturating_sub(1));
         let remain = bar_w.saturating_sub(filled + 1);
         let scrub_line = if bar_w >= 3 {
             Line::from(vec![
@@ -900,7 +1012,10 @@ impl App {
         let vol_line = Line::from(vec![
             Span::styled("- ", Style::new().fg(self.theme.text_muted).bold()),
             Span::styled("━".repeat(vfilled), Style::new().fg(self.theme.teal)),
-            Span::styled("─".repeat(vremain), Style::new().fg(self.theme.border_muted)),
+            Span::styled(
+                "─".repeat(vremain),
+                Style::new().fg(self.theme.border_muted),
+            ),
             Span::styled(" +", Style::new().fg(self.theme.text_muted).bold()),
             Span::styled(vol_txt, Style::new().fg(self.theme.text_primary)),
         ]);
@@ -985,13 +1100,21 @@ impl App {
         f.render_widget(Clear, r);
         f.render_widget(
             Paragraph::new(lines)
-                .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+                .style(
+                    Style::new()
+                        .bg(self.theme.bg_surface)
+                        .fg(self.theme.text_primary),
+                )
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
                         .border_style(self.theme.accent)
-                        .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+                        .style(
+                            Style::new()
+                                .bg(self.theme.bg_surface)
+                                .fg(self.theme.text_primary),
+                        )
                         .title(Line::from(s.help_title).fg(self.theme.teal).bold()),
                 ),
             r,
@@ -1016,7 +1139,11 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(self.theme.accent)
-            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .style(
+                Style::new()
+                    .bg(self.theme.bg_surface)
+                    .fg(self.theme.text_primary),
+            )
             .title(Line::from(s.picker_title).fg(self.theme.teal).bold())
             .title_bottom(Line::from(s.picker_hint).fg(self.theme.text_muted));
         let inner = block.inner(r);
@@ -1033,7 +1160,8 @@ impl App {
                 Line::from(p.cwd.to_string_lossy().to_string())
                     .fg(self.theme.accent)
                     .bold(),
-                Line::from(format!("{} {}", p.audio_count, s.picker_audio_suffix)).fg(self.theme.teal),
+                Line::from(format!("{} {}", p.audio_count, s.picker_audio_suffix))
+                    .fg(self.theme.teal),
             ]),
             head,
         );
@@ -1077,7 +1205,10 @@ impl App {
             ..button
         };
         f.render_widget(
-            Paragraph::new(Span::styled(label, Style::new().fg(self.theme.accent).bold())),
+            Paragraph::new(Span::styled(
+                label,
+                Style::new().fg(self.theme.accent).bold(),
+            )),
             hits.picker_select,
         );
     }

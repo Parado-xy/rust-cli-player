@@ -39,9 +39,7 @@ impl EqPresetBrowser {
             preset_dirs.push(cfg_dir);
         }
         preset_dirs.push(PathBuf::from("docs/EQ-presets/community"));
-        preset_dirs.push(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/community"),
-        );
+        preset_dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/community"));
 
         let mut db_overrides = vec![
             PathBuf::from("assets/eq-presets/auto_eq.db"),
@@ -204,10 +202,9 @@ impl EqPresetBrowser {
 }
 
 fn push_unique_preset(dst: &mut Vec<NamedPreset>, item: NamedPreset) {
-    if !dst
-        .iter()
-        .any(|existing| existing.name == item.name && existing.preset.parametric == item.preset.parametric)
-    {
+    if !dst.iter().any(|existing| {
+        existing.name == item.name && existing.preset.parametric == item.preset.parametric
+    }) {
         dst.push(item);
     }
 }
@@ -302,16 +299,15 @@ mod tests {
 
         // Exercise discovery with no on-disk preset dirs, no DB overrides, and no
         // CARGO_MANIFEST_DIR fallback — proving standalone embedded operation.
-        let mut browser = EqPresetBrowser::discover_with(
-            &[],
-            &[],
-            false,
-            std::slice::from_ref(&cache_target),
-        );
+        let mut browser =
+            EqPresetBrowser::discover_with(&[], &[], false, std::slice::from_ref(&cache_target));
         assert!(browser.static_presets.len() >= PRESETS.len());
         #[cfg(has_embedded_community_presets)]
         {
-            assert!(browser.static_presets.iter().any(|p| p.name == "PA-CEQ 3.0"));
+            assert!(browser
+                .static_presets
+                .iter()
+                .any(|p| p.name == "PA-CEQ 3.0"));
             assert!(browser
                 .static_presets
                 .iter()

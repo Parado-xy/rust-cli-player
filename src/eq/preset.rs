@@ -2,6 +2,7 @@
 
 use super::band::{Band, FilterKind};
 use super::engine::BandSetting;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
 
@@ -106,7 +107,7 @@ pub fn cycle(current: Option<usize>) -> Option<usize> {
 }
 
 /// Decoded `PaP\x01` binary preset blob.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecodedPreset {
     pub parametric: bool,
     pub preamp_db: f32,

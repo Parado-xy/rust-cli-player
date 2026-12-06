@@ -1,7 +1,9 @@
 //! Equalizer band configuration and filter types.
 
+use serde::{Deserialize, Serialize};
+
 /// Biquad filter type (numeric IDs `0..=6`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterKind {
     LowPass,
     HighPass,
@@ -39,7 +41,7 @@ impl FilterKind {
 }
 
 /// One equalizer band.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Band {
     pub frequency: i32,
     pub q: f32,

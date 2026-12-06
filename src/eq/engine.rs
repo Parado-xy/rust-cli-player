@@ -4,6 +4,7 @@ use super::band::Band;
 use super::coefs::{native_modify_coefs_for_gain, Coefs, CoefsError};
 use super::limiter::Limiter;
 use super::preset::DecodedPreset;
+use serde::{Deserialize, Serialize};
 
 /// Convert millibels to linear amplitude (`10^(mb / 2000)`).
 pub fn mb_to_linear(mb: f32) -> f32 {
@@ -11,7 +12,7 @@ pub fn mb_to_linear(mb: f32) -> f32 {
 }
 
 /// A band paired with its gain in dB.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BandSetting {
     pub band: Band,
     pub gain_db: f32,

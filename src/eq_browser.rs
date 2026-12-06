@@ -3,7 +3,8 @@
 #[cfg(has_embedded_community_presets)]
 use crate::eq::parse_json_presets;
 use crate::eq::{
-    count_sqlite_presets, load_presets_from_path, search_sqlite_presets, NamedPreset, PRESETS,
+    count_sqlite_presets, load_presets_from_path, search_sqlite_presets, DecodedPreset,
+    NamedPreset, PRESETS,
 };
 use ratatui::widgets::ListState;
 use std::path::{Path, PathBuf};
@@ -178,6 +179,28 @@ impl EqPresetBrowser {
         let idx = self.state.selected()?;
         self.results.get(idx)
     }
+
+    /// Highlight an active preset in `results` (inserting it at the top if not in the initial page).
+    pub fn preselect(&mut self, name: &str, preset: &DecodedPreset) {
+        if let Some(idx) = self
+            .results
+            .iter()
+            .position(|item| item.name == name && item.preset == *preset)
+        {
+            self.state.select(Some(idx));
+            return;
+        }
+        self.results.insert(
+            0,
+            NamedPreset {
+                name: name.to_string(),
+                source: "Active".to_string(),
+                preset: preset.clone(),
+            },
+        );
+        self.state.select(Some(0));
+        *self.state.offset_mut() = 0;
+    }
 }
 
 fn push_unique_preset(dst: &mut Vec<NamedPreset>, item: NamedPreset) {
@@ -305,5 +328,28 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&cache_target);
+    }
+
+    #[test]
+    fn preselect_highlights_existing_or_prepends_active_preset() {
+        let mut browser = EqPresetBrowser::discover_with(&[], &[], false, &[]);
+        // Built-in "Vocal" is already in results -> selected in place.
+        let vocal = PRESETS[3].to_decoded();
+        browser.preselect("Vocal", &vocal);
+        assert_eq!(browser.state.selected(), Some(3));
+        assert_eq!(browser.selected().map(|p| p.name.as_str()), Some("Vocal"));
+
+        // An arbitrary custom preset not in the initial page is prepended at row 0.
+        let custom = DecodedPreset {
+            parametric: true,
+            preamp_db: -2.0,
+            bands: vocal.bands.clone(),
+        };
+        browser.preselect("Custom Headphone", &custom);
+        assert_eq!(browser.state.selected(), Some(0));
+        assert_eq!(
+            browser.selected().map(|p| p.name.as_str()),
+            Some("Custom Headphone")
+        );
     }
 }

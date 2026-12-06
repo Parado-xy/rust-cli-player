@@ -1,6 +1,6 @@
 //! Persisted settings: a plain `key=value` file behind a `ConfigStore` seam.
 
-use crate::{i18n::Lang, playback::Repeat};
+use crate::{eq::DecodedPreset, i18n::Lang, playback::Repeat};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -54,6 +54,7 @@ pub struct Config {
     pub last_track: Option<PathBuf>,
     pub last_position_ms: u64,
     pub eq_preset: Option<String>,
+    pub eq_preset_data: Option<DecodedPreset>,
     pub eq_preamp_db: f32,
     pub eq_headroom_db: f32,
     pub eq_limiter: bool,
@@ -73,6 +74,7 @@ impl Default for Config {
             last_track: None,
             last_position_ms: 0,
             eq_preset: None,
+            eq_preset_data: None,
             eq_preamp_db: 0.0,
             eq_headroom_db: 0.0,
             eq_limiter: false,
@@ -107,6 +109,9 @@ impl Config {
                 "eq_preset" if !v.is_empty() && !v.eq_ignore_ascii_case("off") => {
                     c.eq_preset = Some(v.to_string())
                 }
+                "eq_preset_data" if !v.is_empty() => {
+                    c.eq_preset_data = serde_json::from_str::<DecodedPreset>(v).ok();
+                }
                 "eq_preamp_db" => c.eq_preamp_db = v.parse().unwrap_or(0.0f32).clamp(-24.0, 24.0),
                 "eq_headroom_db" => {
                     c.eq_headroom_db = v.parse().unwrap_or(0.0f32).clamp(-24.0, 0.0)
@@ -118,6 +123,9 @@ impl Config {
         c.history.truncate(HISTORY_LIMIT);
         if c.last_track.is_none() {
             c.last_position_ms = 0;
+        }
+        if c.eq_preset.is_none() {
+            c.eq_preset_data = None;
         }
         c
     }
@@ -137,6 +145,11 @@ impl Config {
         }
         if let Some(p) = &self.eq_preset {
             s.push_str(&format!("eq_preset={p}\n"));
+            if let Some(data) = &self.eq_preset_data {
+                if let Ok(json) = serde_json::to_string(data) {
+                    s.push_str(&format!("eq_preset_data={json}\n"));
+                }
+            }
         }
         if self.eq_preamp_db != 0.0 {
             s.push_str(&format!("eq_preamp_db={:.1}\n", self.eq_preamp_db));
@@ -201,6 +214,9 @@ impl ConfigStore for FileConfigStore {
         if c.last_track.is_none() {
             c.last_position_ms = 0;
         }
+        if c.eq_preset.is_none() {
+            c.eq_preset_data = None;
+        }
         c
     }
 
@@ -259,6 +275,7 @@ mod tests {
             last_track: Some(PathBuf::from("/music/b.mp3")),
             last_position_ms: 102_500,
             eq_preset: Some("Bass".into()),
+            eq_preset_data: None,
             eq_preamp_db: -2.5,
             eq_headroom_db: -3.0,
             eq_limiter: true,
@@ -377,6 +394,45 @@ mod tests {
         let c = Config::parse("last_position_ms=12345\n");
         assert_eq!(c.last_track, None);
         assert_eq!(c.last_position_ms, 0);
+    }
+
+    #[test]
+    fn custom_eq_preset_round_trips_and_ignores_orphan_data() {
+        use crate::eq::{Band, BandSetting, FilterKind};
+        let preset = DecodedPreset {
+            parametric: true,
+            preamp_db: -3.5,
+            bands: vec![
+                BandSetting {
+                    band: Band::new(120, 1.4, FilterKind::Peaking),
+                    gain_db: 4.5,
+                },
+                BandSetting {
+                    band: Band {
+                        frequency: 8000,
+                        q: 0.7,
+                        r#type: 5,
+                        channels: 1,
+                    },
+                    gain_db: -2.0,
+                },
+            ],
+        };
+        let cfg = Config {
+            eq_preset: Some("Sony WF-1000XM4".into()),
+            eq_preset_data: Some(preset.clone()),
+            ..Config::default()
+        };
+        let parsed = Config::parse(&cfg.serialize());
+        assert_eq!(parsed.eq_preset.as_deref(), Some("Sony WF-1000XM4"));
+        assert_eq!(parsed.eq_preset_data, Some(preset));
+
+        let orphan = Config::parse(&format!(
+            "eq_preset_data={}\n",
+            serde_json::to_string(&cfg.eq_preset_data.unwrap()).unwrap()
+        ));
+        assert_eq!(orphan.eq_preset, None);
+        assert_eq!(orphan.eq_preset_data, None);
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub struct HitMap {
     pub picker_select: Rect,
     /// While the EQ preset browser is open it takes clicks.
     pub eq_presets_open: bool,
+    pub eq_presets_modal: Rect,
     pub eq_presets_list: Rect,
     pub eq_presets_offset: usize,
 }

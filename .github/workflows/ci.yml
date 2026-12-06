@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, "refactor/**"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install ALSA dev headers (Linux audio backend)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Run tests
+        run: cargo test --locked
+      - name: Run clippy
+        run: cargo clippy --all-targets --all-features
+      - name: Build release binary
+        run: cargo build --release --locked

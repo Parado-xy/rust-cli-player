@@ -12,7 +12,10 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
+    widgets::{
+        Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
+        ScrollbarOrientation, ScrollbarState,
+    },
     DefaultTerminal, Frame,
 };
 mod audio;
@@ -39,7 +42,7 @@ use picker::{Picker, PickerOutcome};
 use playback::{Playback, Step};
 use settings::{SettingAction, SettingsPanel};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use theme::Theme;
@@ -47,6 +50,89 @@ use theme::Theme;
 const TEAL: Color = Theme::DARK.teal;
 const AMBER: Color = Theme::DARK.amber;
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
+const WHEEL_SCROLL_LINES: usize = 3;
+
+/// Scroll a `ListState` for a mouse wheel step (`delta_ticks`: negative = up, positive = down).
+///
+/// When the list overflows `viewport_h`, scrolls the viewport by `WHEEL_SCROLL_LINES` per tick
+/// (clamped, never wrapping) and keeps the selection inside `[offset, offset + viewport_h - 1]`.
+/// When all items fit (or the viewport is already at a boundary), steps selection by 1 per tick
+/// (clamped, never wrapping).
+fn scroll_list(state: &mut ListState, len: usize, viewport_h: usize, delta_ticks: isize) {
+    if len == 0 || delta_ticks == 0 {
+        return;
+    }
+    let ticks = delta_ticks.unsigned_abs();
+    if viewport_h == 0 || len <= viewport_h {
+        *state.offset_mut() = 0;
+        let cur = state.selected().unwrap_or(0).min(len - 1);
+        let next = if delta_ticks > 0 {
+            cur.saturating_add(ticks).min(len - 1)
+        } else {
+            cur.saturating_sub(ticks)
+        };
+        state.select(Some(next));
+        return;
+    }
+
+    let max_offset = len - viewport_h;
+    let cur_offset = state.offset().min(max_offset);
+    let cur_sel = state.selected().unwrap_or(cur_offset).min(len - 1);
+    let line_delta = ticks.saturating_mul(WHEEL_SCROLL_LINES);
+
+    if delta_ticks > 0 {
+        if cur_offset < max_offset {
+            let new_offset = cur_offset.saturating_add(line_delta).min(max_offset);
+            *state.offset_mut() = new_offset;
+            let vis_end = new_offset + viewport_h - 1;
+            state.select(Some(cur_sel.clamp(new_offset, vis_end)));
+        } else {
+            *state.offset_mut() = max_offset;
+            state.select(Some(cur_sel.saturating_add(ticks).min(len - 1)));
+        }
+    } else if cur_offset > 0 {
+        let new_offset = cur_offset.saturating_sub(line_delta);
+        *state.offset_mut() = new_offset;
+        let vis_end = new_offset + viewport_h - 1;
+        state.select(Some(cur_sel.clamp(new_offset, vis_end)));
+    } else {
+        *state.offset_mut() = 0;
+        state.select(Some(cur_sel.saturating_sub(ticks)));
+    }
+}
+
+fn render_list_scrollbar(
+    f: &mut Frame,
+    block_area: Rect,
+    list_area: Rect,
+    total: usize,
+    offset: usize,
+    border_color: Color,
+    theme: Theme,
+) {
+    let visible = list_area.height as usize;
+    if visible == 0 || total <= visible || block_area.width < 2 {
+        return;
+    }
+    let sb_area = Rect {
+        x: block_area.x + block_area.width - 1,
+        y: list_area.y,
+        width: 1,
+        height: list_area.height,
+    };
+    let max_offset = total - visible;
+    let mut sb_state = ScrollbarState::new(max_offset + 1)
+        .viewport_content_length(visible)
+        .position(offset.min(max_offset));
+    let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(Some("│"))
+        .thumb_symbol("┃")
+        .track_style(Style::new().fg(border_color).bg(theme.bg_surface))
+        .thumb_style(Style::new().fg(theme.teal).bg(theme.bg_surface));
+    f.render_stateful_widget(sb, sb_area, &mut sb_state);
+}
 
 #[derive(Parser)]
 #[command(name = "musicbox", version, about = "Terminal music player")]
@@ -108,6 +194,7 @@ struct App {
     dir: Option<PathBuf>,
     picker: Option<Picker>,
     eq_browser: Option<EqPresetBrowser>,
+    eq_snapshot: Option<EqSnapshot>,
     /// Click regions of the last rendered frame.
     hits: HitMap,
     last_click: Option<(Instant, usize)>,
@@ -118,6 +205,13 @@ struct App {
     eq_preamp_db: f32,
     eq_headroom_db: f32,
     eq_limiter: bool,
+}
+
+#[derive(Clone)]
+struct EqSnapshot {
+    eq_preset: Option<usize>,
+    custom_eq: Option<(String, eq::DecodedPreset)>,
+    last_previewed: Option<(usize, String)>,
 }
 
 fn home() -> PathBuf {
@@ -141,6 +235,8 @@ impl App {
             .eq_preset
             .as_deref()
             .and_then(eq::preset_index_by_name);
+        let resume_track = cfg.last_track.clone();
+        let resume_pos = Duration::from_millis(cfg.last_position_ms);
         let mut app = App {
             lib: LibraryView::new(cfg.favorites, cfg.history),
             palette: CommandPalette::new(),
@@ -158,6 +254,7 @@ impl App {
             dir: None,
             picker: None,
             eq_browser: None,
+            eq_snapshot: None,
             hits: HitMap::default(),
             last_click: None,
             eq_preset: saved_eq_preset,
@@ -179,7 +276,10 @@ impl App {
             app.pb.set_eq_limiter(true);
         }
         match dir {
-            Some(d) => app.load_dir(d),
+            Some(d) => {
+                app.load_dir(d);
+                app.restore_last_track(resume_track.as_deref(), resume_pos);
+            }
             None => app.open_picker(),
         }
         app
@@ -190,6 +290,12 @@ impl App {
             .eq_preset
             .filter(|&i| i < eq::PRESETS.len())
             .map(|i| eq::PRESETS[i].name.to_string());
+        let last_track = self.pb.current().map(|id| self.lib.path_of(id));
+        let last_position_ms = if last_track.is_some() {
+            self.pb.position().as_millis().min(u64::MAX as u128) as u64
+        } else {
+            0
+        };
         self.store.save(&Config {
             dir: self.dir.clone(),
             volume: self.pb.volume(),
@@ -199,11 +305,29 @@ impl App {
             theme: self.theme_mode,
             favorites: self.lib.favorites.iter().cloned().collect(),
             history: self.lib.history.clone(),
+            last_track,
+            last_position_ms,
             eq_preset,
             eq_preamp_db: self.eq_preamp_db,
             eq_headroom_db: self.eq_headroom_db,
             eq_limiter: self.eq_limiter,
         });
+    }
+
+    fn restore_last_track(&mut self, track: Option<&Path>, position: Duration) {
+        let Some(path) = track else { return };
+        let Some(id) = self.lib.songs.iter().position(|s| s.path == path) else {
+            return;
+        };
+        self.lib.select_track(id);
+        match self.pb.restore_paused(id, position, &|i| self.lib.path_of(i)) {
+            Step::Played(_) => {
+                self.message = None;
+                self.save_config();
+            }
+            Step::Failed(_, e) => self.message = Some(Notice::Play(e)),
+            Step::Restarted | Step::Stopped | Step::Idle => {}
+        }
     }
 
     fn load_dir(&mut self, dir: PathBuf) {
@@ -324,6 +448,8 @@ impl App {
     fn toggle_pause(&mut self) {
         if !self.pb.toggle_pause() {
             self.play_selected();
+        } else {
+            self.save_config();
         }
     }
 
@@ -348,13 +474,7 @@ impl App {
         self.eq_preset = Some(eq::PRESETS.len());
     }
 
-    fn cycle_equalizer(&mut self) {
-        let total = eq::PRESETS.len() + usize::from(self.custom_eq.is_some());
-        self.eq_preset = match self.eq_preset {
-            None => Some(0),
-            Some(i) if i + 1 < total => Some(i + 1),
-            Some(_) => None,
-        };
+    fn apply_active_eq(&mut self) {
         match self.eq_preset {
             Some(i) if i < eq::PRESETS.len() => self.pb.set_equalizer(Some(&eq::PRESETS[i])),
             Some(_) => {
@@ -363,6 +483,82 @@ impl App {
             }
             None => self.pb.set_equalizer(None),
         }
+    }
+
+    fn open_eq_browser(&mut self) {
+        if self.eq_browser.is_none() {
+            self.eq_snapshot = Some(EqSnapshot {
+                eq_preset: self.eq_preset,
+                custom_eq: self.custom_eq.clone(),
+                last_previewed: None,
+            });
+            self.eq_browser = Some(EqPresetBrowser::discover());
+        }
+    }
+
+    fn preview_selected_eq(&mut self) {
+        let picked = self.eq_browser.as_ref().and_then(|b| {
+            let idx = b.state.selected()?;
+            let item = b.results.get(idx)?;
+            Some((idx, item.name.clone(), item.preset.clone()))
+        });
+        match picked {
+            Some((idx, name, preset)) => {
+                let key = (idx, name.clone());
+                if self
+                    .eq_snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.last_previewed.as_ref() == Some(&key))
+                {
+                    return;
+                }
+                if let Some(snap) = self.eq_snapshot.as_mut() {
+                    snap.last_previewed = Some(key);
+                }
+                self.set_custom_eq_preset(name, preset);
+            }
+            None => {
+                if let Some(snap) = self.eq_snapshot.as_mut() {
+                    if snap.last_previewed.take().is_some() {
+                        self.eq_preset = snap.eq_preset;
+                        self.custom_eq = snap.custom_eq.clone();
+                        self.apply_active_eq();
+                    }
+                }
+            }
+        }
+    }
+
+    fn confirm_selected_eq(&mut self) {
+        let picked = self
+            .eq_browser
+            .as_ref()
+            .and_then(|b| b.selected().cloned());
+        if let Some(p) = picked {
+            self.set_custom_eq_preset(p.name, p.preset);
+            self.save_config();
+        }
+        self.eq_snapshot = None;
+        self.eq_browser = None;
+    }
+
+    fn cancel_eq_browser(&mut self) {
+        self.eq_browser = None;
+        if let Some(snap) = self.eq_snapshot.take() {
+            self.eq_preset = snap.eq_preset;
+            self.custom_eq = snap.custom_eq;
+            self.apply_active_eq();
+        }
+    }
+
+    fn cycle_equalizer(&mut self) {
+        let total = eq::PRESETS.len() + usize::from(self.custom_eq.is_some());
+        self.eq_preset = match self.eq_preset {
+            None => Some(0),
+            Some(i) if i + 1 < total => Some(i + 1),
+            Some(_) => None,
+        };
+        self.apply_active_eq();
         self.save_config();
     }
 
@@ -444,9 +640,7 @@ impl App {
                 self.toggle_favorite(target);
             }
             Click::CycleEqualizer => self.cycle_equalizer(),
-            Click::OpenEqPresets => {
-                self.eq_browser = Some(EqPresetBrowser::discover());
-            }
+            Click::OpenEqPresets => self.open_eq_browser(),
             Click::ToggleLimiter => self.toggle_eq_limiter(),
             Click::ToggleShuffle => {
                 self.pb.shuffle = !self.pb.shuffle;
@@ -521,11 +715,9 @@ impl App {
                 if let Some(b) = self.eq_browser.as_mut() {
                     if pos < b.results.len() {
                         b.state.select(Some(pos));
-                        let picked = b.results[pos].clone();
-                        self.set_custom_eq_preset(picked.name, picked.preset);
-                        self.eq_browser = None;
                     }
                 }
+                self.confirm_selected_eq();
             }
         }
     }
@@ -546,20 +738,8 @@ impl App {
             return;
         }
         match m.kind {
-            MouseEventKind::ScrollUp => {
-                if self.is_slash_mode() {
-                    self.move_cmd(-1);
-                } else if self.lib.view != View::Settings {
-                    self.lib.move_selection(-3);
-                }
-            }
-            MouseEventKind::ScrollDown => {
-                if self.is_slash_mode() {
-                    self.move_cmd(1);
-                } else if self.lib.view != View::Settings {
-                    self.lib.move_selection(3);
-                }
-            }
+            MouseEventKind::ScrollUp => self.scroll_active(-1),
+            MouseEventKind::ScrollDown => self.scroll_active(1),
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(target) = self.hits.hit_test(m.column, m.row) {
                     self.on_hit(target);
@@ -569,18 +749,47 @@ impl App {
         }
     }
 
+    fn scroll_active(&mut self, delta_ticks: isize) {
+        if self.is_slash_mode() {
+            let len = self.matching_commands().len();
+            scroll_list(
+                &mut self.palette.state,
+                len,
+                self.hits.commands.height as usize,
+                delta_ticks,
+            );
+        } else if self.lib.view == View::Settings {
+            if delta_ticks < 0 {
+                self.settings.row = self.settings.row.saturating_sub(1);
+            } else if delta_ticks > 0 && self.settings.row + 1 < self.settings.row_count() {
+                self.settings.row += 1;
+            }
+        } else {
+            let len = self.lib.visible.len();
+            scroll_list(
+                &mut self.lib.list_state,
+                len,
+                self.hits.list.height as usize,
+                delta_ticks,
+            );
+        }
+    }
+
     fn picker_mouse(&mut self, m: MouseEvent) {
         let target = self.hits.hit_test(m.column, m.row);
+        let list_h = self.hits.picker_list.height as usize;
         let Some(p) = self.picker.as_mut() else {
             return;
         };
         let outcome = match (m.kind, target) {
             (MouseEventKind::ScrollUp, _) => {
-                p.move_sel(-3);
+                let len = p.entries.len();
+                scroll_list(&mut p.state, len, list_h, -1);
                 PickerOutcome::None
             }
             (MouseEventKind::ScrollDown, _) => {
-                p.move_sel(3);
+                let len = p.entries.len();
+                scroll_list(&mut p.state, len, list_h, 1);
                 PickerOutcome::None
             }
             (MouseEventKind::Down(MouseButton::Left), Some(HitTarget::PickerSelect)) => {
@@ -619,24 +828,46 @@ impl App {
         }
     }
 
-    fn eq_browser_mouse(&mut self, m: MouseEvent) {
-        let target = self.hits.hit_test(m.column, m.row);
-        match (m.kind, target) {
-            (MouseEventKind::ScrollUp, _) => {
-                if let Some(b) = self.eq_browser.as_mut() {
-                    b.move_sel(-3);
+    fn scroll_eq_browser(&mut self, col: u16, row: u16, list_h: usize, delta_ticks: isize) {
+        let list_rect = self.hits.eq_presets_list;
+        if let Some(b) = self.eq_browser.as_mut() {
+            let len = b.results.len();
+            scroll_list(&mut b.state, len, list_h, delta_ticks);
+            if hitmap::contains(list_rect, col, row) {
+                let hovered = b.state.offset() + (row - list_rect.y) as usize;
+                if hovered < len {
+                    b.state.select(Some(hovered));
                 }
             }
-            (MouseEventKind::ScrollDown, _) => {
+        }
+        self.preview_selected_eq();
+    }
+
+    fn eq_browser_mouse(&mut self, m: MouseEvent) {
+        let target = self.hits.hit_test(m.column, m.row);
+        let list_h = self.hits.eq_presets_list.height as usize;
+        match (m.kind, target) {
+            (MouseEventKind::Moved, Some(HitTarget::EqPresetRow(pos))) => {
                 if let Some(b) = self.eq_browser.as_mut() {
-                    b.move_sel(3);
+                    if pos < b.results.len() {
+                        b.state.select(Some(pos));
+                    }
                 }
+                self.preview_selected_eq();
+            }
+            (MouseEventKind::ScrollUp, _) => {
+                self.scroll_eq_browser(m.column, m.row, list_h, -1);
+            }
+            (MouseEventKind::ScrollDown, _) => {
+                self.scroll_eq_browser(m.column, m.row, list_h, 1);
             }
             (MouseEventKind::Down(MouseButton::Left), Some(HitTarget::EqPresetRow(pos))) => {
                 self.on_hit(HitTarget::EqPresetRow(pos));
             }
-            (MouseEventKind::Down(MouseButton::Left), None) => {
-                self.eq_browser = None;
+            (MouseEventKind::Down(MouseButton::Left), None)
+                if !hitmap::contains(self.hits.eq_presets_modal, m.column, m.row) =>
+            {
+                self.cancel_eq_browser();
             }
             _ => {}
         }
@@ -644,57 +875,46 @@ impl App {
 
     fn eq_browser_key(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Esc => self.eq_browser = None,
+            KeyCode::Esc => self.cancel_eq_browser(),
             KeyCode::Down => {
                 if let Some(b) = self.eq_browser.as_mut() {
                     b.move_sel(1);
                 }
+                self.preview_selected_eq();
             }
             KeyCode::Up => {
                 if let Some(b) = self.eq_browser.as_mut() {
                     b.move_sel(-1);
                 }
+                self.preview_selected_eq();
             }
             KeyCode::PageDown => {
                 if let Some(b) = self.eq_browser.as_mut() {
                     b.move_sel(10);
                 }
+                self.preview_selected_eq();
             }
             KeyCode::PageUp => {
                 if let Some(b) = self.eq_browser.as_mut() {
                     b.move_sel(-10);
                 }
+                self.preview_selected_eq();
             }
-            KeyCode::Enter => {
-                let picked = self
-                    .eq_browser
-                    .as_ref()
-                    .and_then(|b| b.selected().cloned());
-                if let Some(p) = picked {
-                    self.set_custom_eq_preset(p.name, p.preset);
-                }
-                self.eq_browser = None;
-            }
-            KeyCode::Char(' ') => {
-                let picked = self
-                    .eq_browser
-                    .as_ref()
-                    .and_then(|b| b.selected().cloned());
-                if let Some(p) = picked {
-                    self.set_custom_eq_preset(p.name, p.preset);
-                }
-            }
+            KeyCode::Enter => self.confirm_selected_eq(),
+            KeyCode::Char(' ') => self.preview_selected_eq(),
             KeyCode::Backspace => {
                 if let Some(b) = self.eq_browser.as_mut() {
                     b.query.pop();
                     b.refresh();
                 }
+                self.preview_selected_eq();
             }
             KeyCode::Char(ch) => {
                 if let Some(b) = self.eq_browser.as_mut() {
                     b.query.push(ch);
                     b.refresh();
                 }
+                self.preview_selected_eq();
             }
             _ => {}
         }
@@ -702,6 +922,9 @@ impl App {
 
     fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) {
         if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
+            if self.eq_browser.is_some() {
+                self.cancel_eq_browser();
+            }
             self.quit = true;
             return;
         }
@@ -816,7 +1039,7 @@ impl App {
                 self.save_config();
             }
             KeyCode::Char('e') | KeyCode::Char('E') => self.cycle_equalizer(),
-            KeyCode::Char('P') => self.eq_browser = Some(EqPresetBrowser::discover()),
+            KeyCode::Char('P') => self.open_eq_browser(),
             KeyCode::Char('L') => self.toggle_eq_limiter(),
             KeyCode::Char('[') => self.change_eq_preamp(-1.0),
             KeyCode::Char(']') => self.change_eq_preamp(1.0),
@@ -836,7 +1059,10 @@ impl App {
             KeyCode::End | KeyCode::Char('G') => self.lib.select_last(),
             KeyCode::Enter => self.play_selected(),
             KeyCode::Char(' ') => self.toggle_pause(),
-            KeyCode::Char('s') => self.pb.stop(),
+            KeyCode::Char('s') => {
+                self.pb.stop();
+                self.save_config();
+            }
             KeyCode::Char('n') => self.next(false),
             KeyCode::Char('p') => self.prev(),
             KeyCode::Right | KeyCode::Char('l') => self.pb.seek_by(5),
@@ -1232,9 +1458,10 @@ impl App {
             .style(Style::new().bg(t.bg_surface).fg(t.text_primary))
             .title(Line::from(title).fg(t.teal).bold())
             .title_bottom(
-                Line::from(" Type to search · Enter apply · Space preview · Esc close ")
+                Line::from(" Type to search · Hover/↑↓ preview · Enter apply · Esc cancel ")
                     .fg(t.text_muted),
             );
+        hits.eq_presets_modal = r;
         let inner = block.inner(r);
         f.render_widget(block, r);
         if inner.height < 4 {
@@ -1306,6 +1533,9 @@ impl App {
             &mut b.state,
         );
         hits.eq_presets_offset = b.state.offset();
+        let total = b.results.len();
+        let offset = b.state.offset();
+        render_list_scrollbar(f, r, list_r, total, offset, t.accent, t);
     }
 
     fn draw_search(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
@@ -1391,6 +1621,7 @@ impl App {
                 ]))
             })
             .collect();
+        let total = cmds.len();
         f.render_stateful_widget(
             List::new(items).block(block).highlight_style(
                 Style::new()
@@ -1402,6 +1633,15 @@ impl App {
             &mut self.palette.state,
         );
         hits.commands_offset = self.palette.state.offset();
+        render_list_scrollbar(
+            f,
+            area,
+            hits.commands,
+            total,
+            hits.commands_offset,
+            self.theme.accent,
+            self.theme,
+        );
     }
 
     fn draw_list(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
@@ -1553,6 +1793,15 @@ impl App {
             &mut self.lib.list_state,
         );
         hits.list_offset = self.lib.list_state.offset();
+        render_list_scrollbar(
+            f,
+            area,
+            list_r,
+            self.lib.visible.len(),
+            hits.list_offset,
+            border,
+            self.theme,
+        );
     }
 
     fn draw_settings(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
@@ -2083,6 +2332,9 @@ impl App {
             &mut p.state,
         );
         hits.picker_offset = p.state.offset();
+        let total = p.entries.len();
+        let offset = p.state.offset();
+        render_list_scrollbar(f, r, list, total, offset, self.theme.accent, self.theme);
 
         let label = s.picker_select;
         let bw = display_width(label) as u16;
@@ -2111,10 +2363,17 @@ fn run_app(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()>
     while !app.quit {
         terminal.draw(|f| app.draw(f))?;
         if event::poll(Duration::from_millis(50))? {
-            match event::read()? {
-                Event::Key(k) if k.kind == KeyEventKind::Press => app.on_key(k.code, k.modifiers),
-                Event::Mouse(m) => app.on_mouse(m),
-                _ => {}
+            loop {
+                match event::read()? {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => {
+                        app.on_key(k.code, k.modifiers);
+                    }
+                    Event::Mouse(m) => app.on_mouse(m),
+                    _ => {}
+                }
+                if app.quit || !event::poll(Duration::ZERO)? {
+                    break;
+                }
             }
         }
         app.tick();
@@ -2243,6 +2502,327 @@ mod tests {
         let (x, y) = button_center(&app, Click::StarCurrent);
         click(&mut app, x, y);
         assert_eq!(app.lib.favorites.len(), 1, "star button");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wheel(app: &mut App, down: bool) {
+        app.on_mouse(MouseEvent {
+            kind: if down {
+                MouseEventKind::ScrollDown
+            } else {
+                MouseEventKind::ScrollUp
+            },
+            column: 40,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    #[test]
+    fn scroll_list_short_list_steps_one_by_one_without_wrapping() {
+        let mut st = ListState::default();
+        st.select(Some(0));
+
+        for expected in [1, 2, 3, 4, 4] {
+            scroll_list(&mut st, 5, 20, 1);
+            assert_eq!(st.selected(), Some(expected));
+            assert_eq!(st.offset(), 0);
+        }
+        for expected in [3, 2, 1, 0, 0] {
+            scroll_list(&mut st, 5, 20, -1);
+            assert_eq!(st.selected(), Some(expected));
+            assert_eq!(st.offset(), 0);
+        }
+    }
+
+    #[test]
+    fn scroll_list_overflow_scrolls_viewport_immediately_and_clamps() {
+        let mut st = ListState::default();
+        st.select(Some(0));
+
+        // First wheel down scrolls viewport by WHEEL_SCROLL_LINES and keeps selection visible.
+        scroll_list(&mut st, 40, 10, 1);
+        assert_eq!(st.offset(), WHEEL_SCROLL_LINES);
+        assert_eq!(st.selected(), Some(WHEEL_SCROLL_LINES));
+
+        // If selection is in the middle of the viewport, scrolling keeps it selected while visible.
+        st.select(Some(8));
+        scroll_list(&mut st, 40, 10, 1);
+        assert_eq!(st.offset(), 2 * WHEEL_SCROLL_LINES);
+        assert_eq!(st.selected(), Some(8));
+
+        // Scrolling back up scrolls viewport immediately without a deadzone.
+        scroll_list(&mut st, 40, 10, -1);
+        assert_eq!(st.offset(), WHEEL_SCROLL_LINES);
+        assert_eq!(st.selected(), Some(8));
+
+        // Scrolling past bottom clamps at max_offset and advances selection to last item.
+        for _ in 0..20 {
+            scroll_list(&mut st, 40, 10, 1);
+        }
+        assert_eq!(st.offset(), 30);
+        assert_eq!(st.selected(), Some(39));
+
+        // Scrolling past top clamps at 0 without wrapping to the bottom.
+        for _ in 0..30 {
+            scroll_list(&mut st, 40, 10, -1);
+        }
+        assert_eq!(st.offset(), 0);
+        assert_eq!(st.selected(), Some(0));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_library_and_eq_browser_without_wrapping() {
+        let dir = std::env::temp_dir().join(format!("musicbox-scroll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..40 {
+            std::fs::write(dir.join(format!("track_{i:02}.mp3")), b"").unwrap();
+        }
+        let mut app = App::new(
+            Some(dir.clone()),
+            Config::default(),
+            Box::new(FakeAudio::default()),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
+        draw(&mut app);
+        let list_h = app.hits.list.height as usize;
+        assert!(list_h > 0 && list_h < 40);
+
+        // Scrolling up at the top never wraps to the end.
+        wheel(&mut app, false);
+        assert_eq!(app.lib.list_state.offset(), 0);
+        assert_eq!(app.lib.list_state.selected(), Some(0));
+
+        // Scrolling down moves viewport immediately.
+        wheel(&mut app, true);
+        assert_eq!(app.lib.list_state.offset(), WHEEL_SCROLL_LINES);
+        draw(&mut app);
+        assert_eq!(app.hits.list_offset, WHEEL_SCROLL_LINES);
+
+        // Open EQ browser with 5 built-in presets: wheel steps 1-by-1 and never wraps.
+        let built_ins: Vec<eq::NamedPreset> = eq::PRESETS
+            .iter()
+            .map(|p| eq::NamedPreset {
+                name: p.name.to_string(),
+                source: "Built-in".to_string(),
+                preset: p.to_decoded(),
+            })
+            .collect();
+        app.eq_browser = Some(EqPresetBrowser {
+            query: String::new(),
+            static_presets: built_ins.clone(),
+            sqlite_db: None,
+            sqlite_total: 0,
+            results: built_ins,
+            state: ListState::default(),
+        });
+        if let Some(b) = app.eq_browser.as_mut() {
+            b.state.select(Some(0));
+        }
+        draw(&mut app);
+        for expected in [1, 2, 3, 4, 4] {
+            wheel(&mut app, true);
+            assert_eq!(app.eq_browser.as_ref().unwrap().state.selected(), Some(expected));
+        }
+        for expected in [3, 2, 1, 0, 0] {
+            wheel(&mut app, false);
+            assert_eq!(app.eq_browser.as_ref().unwrap().state.selected(), Some(expected));
+        }
+        app.eq_browser = None;
+
+        // Settings view scrolls rows 1-by-1 and clamps at ends.
+        app.set_view(View::Settings);
+        wheel(&mut app, false);
+        assert_eq!(app.settings.row, 0);
+        wheel(&mut app, true);
+        assert_eq!(app.settings.row, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_repositions_on_last_track_paused_at_saved_position() {
+        let dir = std::env::temp_dir().join(format!("musicbox-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..40 {
+            std::fs::write(dir.join(format!("track_{i:02}.mp3")), b"").unwrap();
+        }
+        let target_track = dir.join("track_30.mp3");
+        let saved_cfg = Config {
+            dir: Some(dir.clone()),
+            last_track: Some(target_track.clone()),
+            last_position_ms: 102_500,
+            ..Config::default()
+        };
+
+        let mut app = App::new(
+            Some(dir.clone()),
+            saved_cfg,
+            Box::new(FakeAudio {
+                total: Some(Duration::from_secs(240)),
+                ..Default::default()
+            }),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
+        assert_eq!(app.pb.current(), Some(30));
+        assert!(app.pb.is_paused());
+        assert_eq!(app.pb.position(), Duration::from_millis(102_500));
+        assert_eq!(app.lib.list_state.selected(), Some(30));
+
+        // First draw scrolls the viewport so track 30 is visible.
+        draw(&mut app);
+        let list_h = app.hits.list.height as usize;
+        let off = app.lib.list_state.offset();
+        assert!(off > 0 && 30 >= off && 30 < off + list_h);
+
+        // Resuming playback continues from the saved position.
+        app.toggle_pause();
+        assert!(!app.pb.is_paused());
+        assert_eq!(app.pb.position(), Duration::from_millis(102_500));
+
+        // Saving config persists the playing track and position; stopping clears it.
+        app.save_config();
+        let saved = app.store.load();
+        assert_eq!(saved.last_track, Some(target_track));
+        assert_eq!(saved.last_position_ms, 102_500);
+
+        app.pb.stop();
+        app.save_config();
+        let cleared = app.store.load();
+        assert_eq!(cleared.last_track, None);
+        assert_eq!(cleared.last_position_ms, 0);
+
+        // A missing/foreign last_track leaves the library at track 0, idle.
+        let app_missing = App::new(
+            Some(dir.clone()),
+            Config {
+                dir: Some(dir.clone()),
+                last_track: Some(dir.join("deleted.mp3")),
+                last_position_ms: 5_000,
+                ..Config::default()
+            },
+            Box::new(FakeAudio::default()),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
+        assert_eq!(app_missing.pb.current(), None);
+        assert_eq!(app_missing.lib.list_state.selected(), Some(0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eq_browser_live_previews_on_hover_scroll_and_arrows_and_restores_on_cancel() {
+        let dir = std::env::temp_dir().join(format!("musicbox-eq-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.mp3"), b"").unwrap();
+
+        let cfg = Config {
+            dir: Some(dir.clone()),
+            eq_preset: Some("Bass".into()),
+            ..Config::default()
+        };
+        let mut app = App::new(
+            Some(dir.clone()),
+            cfg,
+            Box::new(FakeAudio::default()),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
+        assert_eq!(app.eq_preset_name(), Some("Bass"));
+
+        // Populate a 40-item browser after taking the initial snapshot.
+        let presets: Vec<eq::NamedPreset> = (0..40)
+            .map(|i| eq::NamedPreset {
+                name: format!("Preset {i:02}"),
+                source: "Test".into(),
+                preset: eq::PRESETS[i % eq::PRESETS.len()].to_decoded(),
+            })
+            .collect();
+        app.open_eq_browser();
+        if let Some(b) = app.eq_browser.as_mut() {
+            b.static_presets = presets.clone();
+            b.sqlite_db = None;
+            b.sqlite_total = 0;
+            b.results = presets;
+            b.state.select(Some(0));
+            *b.state.offset_mut() = 0;
+        }
+        // Opening the browser keeps the active preset until the user interacts.
+        assert_eq!(app.eq_preset_name(), Some("Bass"));
+
+        draw(&mut app);
+        let list_r = app.hits.eq_presets_list;
+        assert!(list_r.height > 5);
+
+        // Hovering a preset row highlights and live-previews it immediately.
+        app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: list_r.x + 2,
+            row: list_r.y + 2,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.eq_browser.as_ref().unwrap().state.selected(), Some(2));
+        assert_eq!(app.eq_preset_name(), Some("Preset 02"));
+
+        // Wheel-scrolling with the pointer inside the list updates hover row and live-previews it.
+        app.on_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: list_r.x + 2,
+            row: list_r.y + 4,
+            modifiers: KeyModifiers::NONE,
+        });
+        let off = app.eq_browser.as_ref().unwrap().state.offset();
+        assert_eq!(off, WHEEL_SCROLL_LINES);
+        assert_eq!(
+            app.eq_browser.as_ref().unwrap().state.selected(),
+            Some(off + 4)
+        );
+        assert_eq!(
+            app.eq_preset_name(),
+            Some(format!("Preset {:02}", off + 4).as_str())
+        );
+
+        // Arrow key navigation live-previews the newly selected preset.
+        app.on_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(
+            app.eq_browser.as_ref().unwrap().state.selected(),
+            Some(off + 5)
+        );
+        assert_eq!(
+            app.eq_preset_name(),
+            Some(format!("Preset {:02}", off + 5).as_str())
+        );
+
+        // Esc cancels and restores the pre-browser preset.
+        app.on_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.eq_browser.is_none());
+        assert_eq!(app.eq_preset_name(), Some("Bass"));
+
+        // Confirming with Enter keeps the previewed preset.
+        app.open_eq_browser();
+        if let Some(b) = app.eq_browser.as_mut() {
+            let presets: Vec<eq::NamedPreset> = (0..10)
+                .map(|i| eq::NamedPreset {
+                    name: format!("Confirm {i:02}"),
+                    source: "Test".into(),
+                    preset: eq::PRESETS[i % eq::PRESETS.len()].to_decoded(),
+                })
+                .collect();
+            b.static_presets = presets.clone();
+            b.sqlite_db = None;
+            b.sqlite_total = 0;
+            b.results = presets;
+            b.state.select(Some(0));
+            *b.state.offset_mut() = 0;
+        }
+        app.on_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.eq_preset_name(), Some("Confirm 01"));
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.eq_browser.is_none());
+        assert_eq!(app.eq_preset_name(), Some("Confirm 01"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

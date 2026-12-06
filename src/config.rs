@@ -51,6 +51,8 @@ pub struct Config {
     pub theme: ThemeMode,
     pub favorites: Vec<PathBuf>,
     pub history: Vec<PathBuf>,
+    pub last_track: Option<PathBuf>,
+    pub last_position_ms: u64,
     pub eq_preset: Option<String>,
     pub eq_preamp_db: f32,
     pub eq_headroom_db: f32,
@@ -68,6 +70,8 @@ impl Default for Config {
             theme: ThemeMode::Auto,
             favorites: vec![],
             history: vec![],
+            last_track: None,
+            last_position_ms: 0,
             eq_preset: None,
             eq_preamp_db: 0.0,
             eq_headroom_db: 0.0,
@@ -98,6 +102,8 @@ impl Config {
                 "theme" => c.theme = ThemeMode::from_key(v),
                 "fav" if !v.is_empty() => c.favorites.push(PathBuf::from(v)),
                 "hist" if !v.is_empty() => c.history.push(PathBuf::from(v)),
+                "last_track" if !v.is_empty() => c.last_track = Some(PathBuf::from(v)),
+                "last_position_ms" => c.last_position_ms = v.parse().unwrap_or(0),
                 "eq_preset" if !v.is_empty() && !v.eq_ignore_ascii_case("off") => {
                     c.eq_preset = Some(v.to_string())
                 }
@@ -110,6 +116,9 @@ impl Config {
             }
         }
         c.history.truncate(HISTORY_LIMIT);
+        if c.last_track.is_none() {
+            c.last_position_ms = 0;
+        }
         c
     }
 
@@ -146,6 +155,12 @@ impl Config {
         for h in self.history.iter().take(HISTORY_LIMIT) {
             s.push_str(&format!("hist={}\n", h.display()));
         }
+        if let Some(track) = &self.last_track {
+            s.push_str(&format!("last_track={}\n", track.display()));
+            if self.last_position_ms > 0 {
+                s.push_str(&format!("last_position_ms={}\n", self.last_position_ms));
+            }
+        }
         s
     }
 }
@@ -180,8 +195,12 @@ impl ConfigStore for FileConfigStore {
         let mut c = fs::read_to_string(&self.path)
             .map(|t| Config::parse(&t))
             .unwrap_or_default();
-        // A remembered folder that no longer exists is forgotten.
+        // A remembered folder or track that no longer exists is forgotten.
         c.dir = c.dir.filter(|p| Path::is_dir(p));
+        c.last_track = c.last_track.filter(|p| Path::is_file(p));
+        if c.last_track.is_none() {
+            c.last_position_ms = 0;
+        }
         c
     }
 
@@ -237,6 +256,8 @@ mod tests {
             theme: ThemeMode::Light,
             favorites: vec![PathBuf::from("/music/b.mp3"), PathBuf::from("/music/a.mp3")],
             history: vec![PathBuf::from("/music/c.mp3")],
+            last_track: Some(PathBuf::from("/music/b.mp3")),
+            last_position_ms: 102_500,
             eq_preset: Some("Bass".into()),
             eq_preamp_db: -2.5,
             eq_headroom_db: -3.0,
@@ -326,6 +347,36 @@ mod tests {
         store.save(&Config { dir: Some(dir.join("deleted")), ..Config::default() });
         assert_eq!(store.load().dir, None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_store_preserves_existing_last_track_and_forgets_vanished_one() {
+        let dir = temp_dir("last-track");
+        let track = dir.join("song.mp3");
+        fs::write(&track, b"").unwrap();
+        let store = FileConfigStore::at(dir.join("config"));
+        store.save(&Config {
+            dir: Some(dir.clone()),
+            last_track: Some(track.clone()),
+            last_position_ms: 42_000,
+            ..Config::default()
+        });
+        let loaded = store.load();
+        assert_eq!(loaded.last_track, Some(track.clone()));
+        assert_eq!(loaded.last_position_ms, 42_000);
+
+        fs::remove_file(&track).unwrap();
+        let reloaded = store.load();
+        assert_eq!(reloaded.last_track, None);
+        assert_eq!(reloaded.last_position_ms, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_position_without_last_track_is_ignored() {
+        let c = Config::parse("last_position_ms=12345\n");
+        assert_eq!(c.last_track, None);
+        assert_eq!(c.last_position_ms, 0);
     }
 
     #[test]

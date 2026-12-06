@@ -245,6 +245,17 @@ impl Playback {
         }
     }
 
+    /// Restore `id` in a paused state at `position` without modifying `skip_back`.
+    pub fn restore_paused(
+        &mut self,
+        id: usize,
+        position: Duration,
+        path_of: &dyn Fn(usize) -> PathBuf,
+    ) -> Step {
+        let res = self.backend.load_paused(&path_of(id), position);
+        self.finish_load(id, res)
+    }
+
     /// Forget the skip-back stack (a new library was loaded).
     pub fn clear_skip_back(&mut self) {
         self.skip_back.clear();
@@ -252,8 +263,8 @@ impl Playback {
 
     // ───── internals ─────
 
-    fn load(&mut self, id: usize, path_of: &dyn Fn(usize) -> PathBuf) -> Step {
-        match self.backend.load(&path_of(id)) {
+    fn finish_load(&mut self, id: usize, res: Result<Option<Duration>, String>) -> Step {
+        match res {
             Ok(total) => {
                 self.current = Some(id);
                 self.total = total;
@@ -261,6 +272,11 @@ impl Playback {
             }
             Err(e) => Step::Failed(id, e),
         }
+    }
+
+    fn load(&mut self, id: usize, path_of: &dyn Fn(usize) -> PathBuf) -> Step {
+        let res = self.backend.load(&path_of(id));
+        self.finish_load(id, res)
     }
 
     fn rand(&mut self, n: usize) -> usize {
@@ -414,5 +430,35 @@ mod tests {
     fn empty_list_is_idle() {
         let mut p = pb(Repeat::All, false);
         assert_eq!(p.next(false, &[], &path_of), Step::Idle);
+    }
+
+    #[test]
+    fn restore_paused_loads_at_clamped_position_without_skip_back() {
+        let mut p = Playback::new(
+            Box::new(FakeAudio {
+                total: Some(Duration::from_secs(120)),
+                ..Default::default()
+            }),
+            1.0,
+            Repeat::All,
+            false,
+            1,
+        );
+        assert_eq!(
+            p.restore_paused(2, Duration::from_secs(45), &path_of),
+            Step::Played(2)
+        );
+        assert_eq!(p.current(), Some(2));
+        assert!(p.is_paused());
+        assert_eq!(p.position(), Duration::from_secs(45));
+        assert!(p.skip_back.is_empty());
+
+        // Past-end saved position clamps 1 second before total duration.
+        assert_eq!(
+            p.restore_paused(1, Duration::from_secs(150), &path_of),
+            Step::Played(1)
+        );
+        assert_eq!(p.position(), Duration::from_secs(119));
+        assert!(p.is_paused());
     }
 }

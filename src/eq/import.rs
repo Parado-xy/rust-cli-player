@@ -527,39 +527,25 @@ mod tests {
 
     #[test]
     fn real_community_json_and_legacy_presets_if_present() {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/community/PA-CEQ-3.01");
-
-        let graphic_path = base.join("PA-CEQ-3.01-graphic.json");
-        if graphic_path.exists() {
-            let presets = load_presets_from_path(&graphic_path).unwrap();
-            assert_eq!(presets.len(), 1);
-            assert_eq!(presets[0].name, "PA-CEQ 3.0");
-            assert!(!presets[0].preset.parametric);
-            assert_eq!(presets[0].preset.bands.len(), 12);
-            let mut eq = Equalizer::new(48_000, 2);
-            eq.apply_preset(&presets[0].preset).unwrap();
+        let pack_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/community/PA-CEQ-3.01.json");
+        if !pack_path.exists() {
+            return;
         }
+        let presets = load_presets_from_path(&pack_path).unwrap();
+        assert_eq!(presets.len(), 2);
 
-        let parametric_path = base.join("PA-CEQ-3.01-parametric.json");
-        if parametric_path.exists() {
-            let presets = load_presets_from_path(&parametric_path).unwrap();
-            assert_eq!(presets.len(), 1);
-            assert_eq!(presets[0].name, "PA-CEQ 3 Parametric");
-            assert!(presets[0].preset.parametric);
-            assert_eq!(presets[0].preset.bands.len(), 8);
-            let mut eq = Equalizer::new(48_000, 2);
-            eq.apply_preset(&presets[0].preset).unwrap();
-        }
+        assert_eq!(presets[0].name, "PA-CEQ 3.0");
+        assert!(!presets[0].preset.parametric);
+        assert_eq!(presets[0].preset.bands.len(), 12);
 
-        let legacy_path = base.join("PA-CEQ-3.01-legacy.pa-eq-preset");
-        if legacy_path.exists() {
-            let presets = load_legacy_presets(&legacy_path).unwrap();
-            assert_eq!(presets.len(), 1);
-            assert_eq!(presets[0].name, "PA-CEQ 3 Parametric");
-            assert!(presets[0].preset.parametric);
-            assert_eq!(presets[0].preset.bands.len(), 8);
-            let unified = load_presets_from_path(&legacy_path).unwrap();
-            assert_eq!(unified, presets);
+        assert_eq!(presets[1].name, "PA-CEQ 3 Parametric");
+        assert!(presets[1].preset.parametric);
+        assert_eq!(presets[1].preset.bands.len(), 8);
+
+        let mut eq = Equalizer::new(48_000, 2);
+        for item in &presets {
+            eq.apply_preset(&item.preset).unwrap();
         }
     }
 

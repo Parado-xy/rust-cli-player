@@ -16,6 +16,16 @@ use std::{
 pub trait AudioBackend {
     /// Start playing `path`. Returns the track length when known.
     fn load(&mut self, path: &Path) -> Result<Option<Duration>, String>;
+    /// Load `path` in a paused state at `position` without starting audible playback.
+    fn load_paused(&mut self, path: &Path, position: Duration) -> Result<Option<Duration>, String> {
+        let total = self.load(path)?;
+        self.pause();
+        let target = clamp_restore_position(position, total);
+        if !target.is_zero() {
+            self.seek(target);
+        }
+        Ok(total)
+    }
     fn stop(&mut self);
     fn pause(&mut self);
     fn resume(&mut self);
@@ -39,6 +49,13 @@ pub trait AudioBackend {
     /// Current 10-band audio spectrum levels (`0.0..=1.0`) for live visualization.
     fn spectrum(&self) -> [f32; 10] {
         [0.0; 10]
+    }
+}
+
+fn clamp_restore_position(position: Duration, total: Option<Duration>) -> Duration {
+    match total {
+        Some(t) if position >= t => t.saturating_sub(Duration::from_secs(1)),
+        _ => position,
     }
 }
 
@@ -186,10 +203,13 @@ impl RodioAdapter {
         self.player = Player::connect_new(self.device.mixer());
         self.player.set_volume(self.volume);
     }
-}
 
-impl AudioBackend for RodioAdapter {
-    fn load(&mut self, path: &Path) -> Result<Option<Duration>, String> {
+    fn load_inner(
+        &mut self,
+        path: &Path,
+        paused: bool,
+        position: Duration,
+    ) -> Result<Option<Duration>, String> {
         // `Decoder::try_from(File)` (not `BufReader`) lets rodio read the byte
         // length, which is what makes seeking and full-length playback work.
         let source = File::open(path)
@@ -203,8 +223,26 @@ impl AudioBackend for RodioAdapter {
         self.apply_eq_state(&eq, true);
         self.eq = Some(eq.clone());
         self.fresh_player();
+        // Pause before appending so `PeriodicAccess` pauses on sample 0 with no audio blip.
+        if paused {
+            self.player.pause();
+        }
         self.player.append(EqSource::new(source, eq));
+        let target = clamp_restore_position(position, total);
+        if !target.is_zero() {
+            let _ = self.player.try_seek(target);
+        }
         Ok(total)
+    }
+}
+
+impl AudioBackend for RodioAdapter {
+    fn load(&mut self, path: &Path) -> Result<Option<Duration>, String> {
+        self.load_inner(path, false, Duration::ZERO)
+    }
+
+    fn load_paused(&mut self, path: &Path, position: Duration) -> Result<Option<Duration>, String> {
+        self.load_inner(path, true, position)
     }
 
     fn stop(&mut self) {

@@ -203,6 +203,22 @@ impl Playback {
         self.backend.set_equalizer(preset);
     }
 
+    pub fn set_equalizer_preset(&mut self, preset: Option<&crate::eq::DecodedPreset>) {
+        self.backend.set_equalizer_preset(preset);
+    }
+
+    pub fn set_eq_preamp_db(&mut self, preamp_db: Option<f32>) {
+        self.backend.set_eq_preamp_db(preamp_db);
+    }
+
+    pub fn set_eq_headroom_db(&mut self, headroom_db: Option<f32>) {
+        self.backend.set_eq_headroom_db(headroom_db);
+    }
+
+    pub fn set_eq_limiter(&mut self, enabled: bool) {
+        self.backend.set_eq_limiter(enabled);
+    }
+
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
         self.backend.set_volume(self.volume);

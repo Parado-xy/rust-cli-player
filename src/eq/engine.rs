@@ -2,6 +2,8 @@
 
 use super::band::Band;
 use super::coefs::{native_modify_coefs_for_gain, Coefs, CoefsError};
+use super::limiter::Limiter;
+use super::preset::DecodedPreset;
 
 /// Convert millibels to linear amplitude (`10^(mb / 2000)`).
 pub fn mb_to_linear(mb: f32) -> f32 {
@@ -71,14 +73,17 @@ pub struct Equalizer {
     master_mb: f32,
     input_ramp: GainRamp,
     master_ramp: GainRamp,
+    limiter: Limiter,
+    parametric: bool,
     enabled: bool,
 }
 
 impl Equalizer {
     pub fn new(rate: i32, channels: usize) -> Self {
+        let ch = channels.max(1);
         Self {
             rate,
-            channels: channels.max(1),
+            channels: ch,
             settings: Vec::new(),
             parallel_stages: Vec::new(),
             series_stages: Vec::new(),
@@ -90,12 +95,47 @@ impl Equalizer {
             master_mb: 0.0,
             input_ramp: GainRamp::new(1.0),
             master_ramp: GainRamp::new(1.0),
+            limiter: Limiter::new(rate, ch),
+            parametric: true,
             enabled: true,
         }
     }
 
     pub fn set_enabled(&mut self, on: bool) {
         self.enabled = on;
+    }
+
+    /// Enable or disable the post-EQ peak limiter.
+    pub fn set_limiter_enabled(&mut self, on: bool) {
+        self.limiter.set_enabled(on);
+    }
+
+    pub fn is_limiter_enabled(&self) -> bool {
+        self.limiter.is_enabled()
+    }
+
+    /// Current applied limiter gain (`1.0` when disabled or idle).
+    pub fn limiter_gain(&self) -> f32 {
+        self.limiter.current_gain()
+    }
+
+    /// Select parametric (`true`) or graphic (`false`) processing mode.
+    /// In graphic mode, only parallel stages (`0..=2`) run and channel routing is shared.
+    pub fn set_parametric(&mut self, parametric: bool) {
+        self.parametric = parametric;
+    }
+
+    pub fn is_parametric(&self) -> bool {
+        self.parametric
+    }
+
+    /// Apply a decoded preset's mode, bands, and preamp.
+    /// Leaves the previous setup untouched if any band is rejected.
+    pub fn apply_preset(&mut self, preset: &DecodedPreset) -> Result<(), CoefsError> {
+        self.set_bands(preset.bands.clone())?;
+        self.parametric = preset.parametric;
+        self.set_preamp_mb(preset.preamp_db * 100.0);
+        Ok(())
     }
 
     fn update_input_ramp_target(&mut self) {
@@ -216,6 +256,7 @@ impl Equalizer {
         {
             st.state.fill(BiquadState::default());
         }
+        self.limiter.reset();
     }
 
     /// Process interleaved samples in place, ramping input and master gains
@@ -247,7 +288,9 @@ impl Equalizer {
                 let dry = f64::from(*s) * preamp;
                 let mut acc = dry;
                 for st in &mut self.parallel_stages {
-                    if (st.channel == 1 && c != 0) || (st.channel == 2 && c != 1) {
+                    if self.parametric
+                        && ((st.channel == 1 && c != 0) || (st.channel == 2 && c != 1))
+                    {
                         continue;
                     }
                     let k = &st.coefs;
@@ -260,24 +303,27 @@ impl Equalizer {
                     acc += y;
                 }
                 let mut x = acc;
-                for st in &mut self.series_stages {
-                    if (st.channel == 1 && c != 0) || (st.channel == 2 && c != 1) {
-                        continue;
+                if self.parametric {
+                    for st in &mut self.series_stages {
+                        if (st.channel == 1 && c != 0) || (st.channel == 2 && c != 1) {
+                            continue;
+                        }
+                        let k = &st.coefs;
+                        let z = &mut st.state[c];
+                        let y = k.b0 * x + k.b1 * z.x1 + k.b2 * z.x2 - k.a1 * z.y1 - k.a2 * z.y2;
+                        z.x2 = z.x1;
+                        z.x1 = x;
+                        z.y2 = z.y1;
+                        z.y1 = y;
+                        x = y;
                     }
-                    let k = &st.coefs;
-                    let z = &mut st.state[c];
-                    let y = k.b0 * x + k.b1 * z.x1 + k.b2 * z.x2 - k.a1 * z.y1 - k.a2 * z.y2;
-                    z.x2 = z.x1;
-                    z.x1 = x;
-                    z.y2 = z.y1;
-                    z.y1 = y;
-                    x = y;
                 }
                 *s = (x * master) as f32;
             }
         }
         self.input_ramp.snap();
         self.master_ramp.snap();
+        self.limiter.process(samples);
     }
 }
 
@@ -456,5 +502,66 @@ mod tests {
         };
         assert!(eq.set_bands(vec![bad]).is_err());
         assert!(eq.bands().is_empty());
+    }
+
+    #[test]
+    fn graphic_mode_skips_series_stages_and_shares_channels() {
+        let mut eq = Equalizer::new(48_000, 2);
+        eq.set_parametric(false);
+        eq.set_bands(vec![
+            BandSetting {
+                band: Band {
+                    frequency: 1000,
+                    q: 1.5,
+                    r#type: 2,
+                    channels: 1, // Ignored in graphic mode: both channels receive this band.
+                },
+                gain_db: 6.0,
+            },
+            BandSetting {
+                band: Band::new(2000, 1.0, FilterKind::Peaking),
+                gain_db: 12.0, // Type 3: skipped in graphic mode.
+            },
+        ])
+        .unwrap();
+
+        let mut stereo = vec![0.0_f32; 16];
+        stereo[0] = 1.0;
+        stereo[1] = 1.0;
+        eq.process(&mut stereo);
+        // Both channels must match identically in graphic mode.
+        for frame in stereo.chunks_exact(2) {
+            assert!((frame[0] - frame[1]).abs() < 1e-7, "{frame:?}");
+        }
+        // Compare against a 1-band parallel-only engine to confirm the peaking band was skipped.
+        let mut ref_eq = Equalizer::new(48_000, 1);
+        ref_eq
+            .set_bands(vec![BandSetting {
+                band: Band::new(1000, 1.5, FilterKind::BandPass),
+                gain_db: 6.0,
+            }])
+            .unwrap();
+        let mut mono = vec![0.0_f32; 8];
+        mono[0] = 1.0;
+        ref_eq.process(&mut mono);
+        for (i, frame) in stereo.chunks_exact(2).enumerate() {
+            assert!((frame[0] - mono[i]).abs() < 1e-7, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn apply_decoded_preset_configures_mode_bands_and_preamp() {
+        let preset = DecodedPreset {
+            parametric: false,
+            preamp_db: -3.0,
+            bands: vec![BandSetting {
+                band: Band::new(500, 1.5, FilterKind::BandPass),
+                gain_db: 4.0,
+            }],
+        };
+        let mut eq = Equalizer::new(48_000, 2);
+        eq.apply_preset(&preset).unwrap();
+        assert!(!eq.is_parametric());
+        assert_eq!(eq.bands().len(), 1);
     }
 }

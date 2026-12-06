@@ -2,9 +2,11 @@
 
 use super::band::{Band, FilterKind};
 use super::engine::BandSetting;
+use std::fmt;
+use std::path::Path;
 
-/// Default 10-band graphic layout.
-pub const BANDS_HZ: [i32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+/// Default 10-band graphic layout (matching `graphic_band_freqs(10)`).
+pub const BANDS_HZ: [i32; 10] = [31, 62, 124, 249, 498, 996, 1995, 3993, 7993, 16000];
 /// Default Q for 10 graphic bands (`graphic_band_q(10)`).
 pub const Q: f32 = 1.5;
 
@@ -12,6 +14,22 @@ pub const Q: f32 = 1.5;
 pub fn graphic_band_q(band_count: usize) -> f32 {
     let t = ((band_count as f32 - 5.0) / 27.0).clamp(0.0, 1.0);
     1.084_095 + (3.33 - 1.084_095) * t
+}
+
+/// Geometrically spaced graphic EQ center frequencies from `31 Hz` to `16000 Hz`.
+pub fn graphic_band_freqs(band_count: usize) -> Vec<i32> {
+    if band_count == 0 {
+        return Vec::new();
+    }
+    if band_count == 1 {
+        return vec![1000];
+    }
+    let lo = 31.0_f64;
+    let ratio = 16_000.0_f64 / lo;
+    let denom = (band_count - 1) as f64;
+    (0..band_count)
+        .map(|k| (lo * ratio.powf(k as f64 / denom)).round() as i32)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,7 +67,7 @@ impl EqPreset {
             .iter()
             .zip(self.gains_db)
             .map(|(&hz, gain_db)| BandSetting {
-                band: Band::new(hz, Q, FilterKind::Peaking),
+                band: Band::new(hz, Q, FilterKind::BandPass),
                 gain_db,
             })
             .collect()
@@ -60,6 +78,22 @@ impl EqPreset {
         let peak = self.gains_db.iter().cloned().fold(0.0_f32, f32::max);
         -peak * 100.0
     }
+
+    /// Convert this built-in 10-band graphic preset into a [`DecodedPreset`].
+    pub fn to_decoded(&self) -> DecodedPreset {
+        DecodedPreset {
+            parametric: false,
+            preamp_db: 0.0,
+            bands: self.settings(),
+        }
+    }
+}
+
+/// Find a built-in preset index by case-insensitive name.
+pub fn preset_index_by_name(name: &str) -> Option<usize> {
+    PRESETS
+        .iter()
+        .position(|p| p.name.eq_ignore_ascii_case(name))
 }
 
 /// Next state when cycling: off -> preset 0 -> … -> last -> off.
@@ -79,12 +113,53 @@ pub struct DecodedPreset {
     pub bands: Vec<BandSetting>,
 }
 
+impl DecodedPreset {
+    /// Headroom (millibels, `-2400..=0`) that cancels the largest positive band boost.
+    pub fn headroom_mb(&self) -> f32 {
+        let peak = self
+            .bands
+            .iter()
+            .map(|b| b.gain_db)
+            .fold(0.0_f32, f32::max);
+        (-peak * 100.0).clamp(-2400.0, 0.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresetDecodeError {
     BadMagic,
     Truncated,
     TrailingBytes(usize),
 }
+
+impl fmt::Display for PresetDecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadMagic => write!(f, "invalid preset header"),
+            Self::Truncated => write!(f, "truncated preset payload"),
+            Self::TrailingBytes(n) => write!(f, "unexpected {n} trailing bytes in preset"),
+        }
+    }
+}
+
+impl std::error::Error for PresetDecodeError {}
+
+#[derive(Debug)]
+pub enum PresetLoadError {
+    Io(std::io::Error),
+    Decode(PresetDecodeError),
+}
+
+impl fmt::Display for PresetLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Decode(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for PresetLoadError {}
 
 /// Decode a `PaP\x01` binary preset blob into [`DecodedPreset`].
 /// Graphic bands (without `flags & 0x2000`) receive `default_graphic_q`.
@@ -139,6 +214,40 @@ pub fn decode_pap1_blob(
     })
 }
 
+/// Decode a `PaP\x01` binary preset blob, automatically assigning default Q values
+/// for bands without an explicit Q field (`0.8` for type `0`, `0.6` for type `1`,
+/// and `graphic_band_q(n)` for type `2`).
+pub fn decode_pap1_blob_auto(blob: &[u8]) -> Result<DecodedPreset, PresetDecodeError> {
+    let mut preset = decode_pap1_blob(blob, f32::NAN)?;
+    let graphic_count = preset
+        .bands
+        .iter()
+        .filter(|b| b.band.r#type == 2)
+        .count();
+    let default_graphic_q = if graphic_count > 0 {
+        graphic_band_q(graphic_count)
+    } else {
+        Q
+    };
+    for b in &mut preset.bands {
+        if b.band.q.is_nan() {
+            b.band.q = match b.band.r#type {
+                0 => 0.8,
+                1 => 0.6,
+                2 => default_graphic_q,
+                _ => Q,
+            };
+        }
+    }
+    Ok(preset)
+}
+
+/// Read and decode a `PaP\x01` binary preset file from disk.
+pub fn load_pap1_file(path: &Path) -> Result<DecodedPreset, PresetLoadError> {
+    let blob = std::fs::read(path).map_err(PresetLoadError::Io)?;
+    decode_pap1_blob_auto(&blob).map_err(PresetLoadError::Decode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +268,13 @@ mod tests {
     fn headroom_cancels_the_biggest_boost() {
         assert_eq!(PRESETS[0].headroom_mb(), 0.0);
         assert_eq!(PRESETS[1].headroom_mb(), -600.0);
+    }
+
+    #[test]
+    fn graphic_band_freqs_10_matches_bands_hz() {
+        assert_eq!(graphic_band_freqs(10), BANDS_HZ);
+        assert_eq!(preset_index_by_name("bass"), Some(1));
+        assert_eq!(preset_index_by_name("unknown"), None);
     }
 
     #[test]

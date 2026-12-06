@@ -3,6 +3,7 @@
 pub mod band;
 pub mod coefs;
 pub mod engine;
+pub mod limiter;
 pub mod preset;
 pub mod source;
 
@@ -12,5 +13,10 @@ pub use coefs::{
     native_modify_coefs_for_gain, Coefs, CoefsError,
 };
 pub use engine::{mb_to_linear, BandSetting, Equalizer};
-pub use preset::{cycle as cycle_preset, EqPreset, PRESETS};
+pub use limiter::Limiter;
+pub use preset::{
+    cycle as cycle_preset, decode_pap1_blob, decode_pap1_blob_auto, graphic_band_freqs,
+    graphic_band_q, load_pap1_file, preset_index_by_name, DecodedPreset, EqPreset,
+    PresetDecodeError, PresetLoadError, PRESETS,
+};
 pub use source::{EqSource, SharedEqualizer};

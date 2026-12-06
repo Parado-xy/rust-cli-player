@@ -1,6 +1,6 @@
 //! The audio seam: everything `PlaybackController` needs from a sound device.
 
-use crate::eq::{EqPreset, EqSource, Equalizer, SharedEqualizer};
+use crate::eq::{DecodedPreset, EqPreset, EqSource, Equalizer, SharedEqualizer};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::{
     fs::File,
@@ -28,6 +28,14 @@ pub trait AudioBackend {
     /// Select the equalizer preset (`None` = off). Applies to the current
     /// track and to every later one. Backends without an equalizer ignore it.
     fn set_equalizer(&mut self, _preset: Option<&EqPreset>) {}
+    /// Select a decoded preset (`None` = off), preserving its graphic/parametric mode and preamp.
+    fn set_equalizer_preset(&mut self, _preset: Option<&DecodedPreset>) {}
+    /// Override equalizer preamp in dB (`None` = use preset's preamp).
+    fn set_eq_preamp_db(&mut self, _preamp_db: Option<f32>) {}
+    /// Override equalizer headroom in dB (`None` = automatic).
+    fn set_eq_headroom_db(&mut self, _headroom_db: Option<f32>) {}
+    /// Enable or disable the post-EQ peak limiter.
+    fn set_eq_limiter(&mut self, _enabled: bool) {}
 }
 
 /// Production adapter: the default system output through `rodio`.
@@ -36,7 +44,11 @@ pub struct RodioAdapter {
     device: MixerDeviceSink,
     player: Player,
     volume: f32,
-    eq_preset: Option<EqPreset>,
+    eq_preset: Option<DecodedPreset>,
+    eq_auto_headroom: bool,
+    eq_preamp_override_db: Option<f32>,
+    eq_headroom_override_db: Option<f32>,
+    eq_limiter: bool,
     /// Equalizer of the track being played (rate/channels are per track).
     eq: Option<SharedEqualizer>,
 }
@@ -59,18 +71,34 @@ impl RodioAdapter {
             player,
             volume,
             eq_preset: None,
+            eq_auto_headroom: false,
+            eq_preamp_override_db: None,
+            eq_headroom_override_db: None,
+            eq_limiter: false,
             eq: None,
         })
     }
 
-    fn apply_preset(eq: &SharedEqualizer, preset: Option<&EqPreset>) {
+    fn apply_eq_state(&self, eq: &SharedEqualizer, snap: bool) {
         let Ok(mut eq) = eq.lock() else { return };
-        match preset {
+        eq.set_limiter_enabled(self.eq_limiter);
+        match &self.eq_preset {
             Some(p) => {
                 // Keep the old bands if the maths rejects the preset.
-                if eq.set_bands(p.settings()).is_ok() {
-                    eq.set_preamp_mb(p.headroom_mb());
+                if eq.apply_preset(p).is_ok() {
+                    if let Some(preamp_db) = self.eq_preamp_override_db {
+                        eq.set_preamp_mb(preamp_db * 100.0);
+                    }
+                    let headroom_mb = match self.eq_headroom_override_db {
+                        Some(h_db) => h_db * 100.0,
+                        None if self.eq_auto_headroom => p.headroom_mb(),
+                        None => 0.0,
+                    };
+                    eq.set_no_dvc_headroom_mb(headroom_mb);
                     eq.set_enabled(true);
+                    if snap {
+                        eq.snap_gains();
+                    }
                 }
             }
             None => eq.set_enabled(false),
@@ -96,7 +124,7 @@ impl AudioBackend for RodioAdapter {
             source.sample_rate().get() as i32,
             usize::from(source.channels().get()),
         )));
-        Self::apply_preset(&eq, self.eq_preset.as_ref());
+        self.apply_eq_state(&eq, true);
         self.eq = Some(eq.clone());
         self.fresh_player();
         self.player.append(EqSource::new(source, eq));
@@ -137,9 +165,39 @@ impl AudioBackend for RodioAdapter {
     }
 
     fn set_equalizer(&mut self, preset: Option<&EqPreset>) {
-        self.eq_preset = preset.copied();
+        self.eq_preset = preset.map(EqPreset::to_decoded);
+        self.eq_auto_headroom = preset.is_some();
         if let Some(eq) = &self.eq {
-            Self::apply_preset(eq, preset);
+            self.apply_eq_state(eq, false);
+        }
+    }
+
+    fn set_equalizer_preset(&mut self, preset: Option<&DecodedPreset>) {
+        self.eq_preset = preset.cloned();
+        self.eq_auto_headroom = false;
+        if let Some(eq) = &self.eq {
+            self.apply_eq_state(eq, false);
+        }
+    }
+
+    fn set_eq_preamp_db(&mut self, preamp_db: Option<f32>) {
+        self.eq_preamp_override_db = preamp_db;
+        if let Some(eq) = &self.eq {
+            self.apply_eq_state(eq, false);
+        }
+    }
+
+    fn set_eq_headroom_db(&mut self, headroom_db: Option<f32>) {
+        self.eq_headroom_override_db = headroom_db;
+        if let Some(eq) = &self.eq {
+            self.apply_eq_state(eq, false);
+        }
+    }
+
+    fn set_eq_limiter(&mut self, enabled: bool) {
+        self.eq_limiter = enabled;
+        if let Some(eq) = &self.eq {
+            self.apply_eq_state(eq, false);
         }
     }
 }

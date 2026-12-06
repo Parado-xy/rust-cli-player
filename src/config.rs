@@ -17,6 +17,10 @@ pub struct Config {
     pub lang: Lang,
     pub favorites: Vec<PathBuf>,
     pub history: Vec<PathBuf>,
+    pub eq_preset: Option<String>,
+    pub eq_preamp_db: f32,
+    pub eq_headroom_db: f32,
+    pub eq_limiter: bool,
 }
 
 impl Default for Config {
@@ -29,6 +33,10 @@ impl Default for Config {
             lang: Lang::En,
             favorites: vec![],
             history: vec![],
+            eq_preset: None,
+            eq_preamp_db: 0.0,
+            eq_headroom_db: 0.0,
+            eq_limiter: false,
         }
     }
 }
@@ -54,6 +62,14 @@ impl Config {
                 "lang" => c.lang = Lang::from_code(v),
                 "fav" if !v.is_empty() => c.favorites.push(PathBuf::from(v)),
                 "hist" if !v.is_empty() => c.history.push(PathBuf::from(v)),
+                "eq_preset" if !v.is_empty() && !v.eq_ignore_ascii_case("off") => {
+                    c.eq_preset = Some(v.to_string())
+                }
+                "eq_preamp_db" => c.eq_preamp_db = v.parse().unwrap_or(0.0f32).clamp(-24.0, 24.0),
+                "eq_headroom_db" => {
+                    c.eq_headroom_db = v.parse().unwrap_or(0.0f32).clamp(-24.0, 0.0)
+                }
+                "eq_limiter" => c.eq_limiter = v == "true",
                 _ => {}
             }
         }
@@ -71,6 +87,18 @@ impl Config {
         s.push_str(&format!("repeat={}\n", self.repeat.key()));
         s.push_str(&format!("shuffle={}\n", self.shuffle));
         s.push_str(&format!("lang={}\n", self.lang.code()));
+        if let Some(p) = &self.eq_preset {
+            s.push_str(&format!("eq_preset={p}\n"));
+        }
+        if self.eq_preamp_db != 0.0 {
+            s.push_str(&format!("eq_preamp_db={:.1}\n", self.eq_preamp_db));
+        }
+        if self.eq_headroom_db != 0.0 {
+            s.push_str(&format!("eq_headroom_db={:.1}\n", self.eq_headroom_db));
+        }
+        if self.eq_limiter {
+            s.push_str("eq_limiter=true\n");
+        }
         let mut favs = self.favorites.clone();
         favs.sort();
         for f in &favs {
@@ -169,6 +197,10 @@ mod tests {
             lang: Lang::Zh,
             favorites: vec![PathBuf::from("/music/b.mp3"), PathBuf::from("/music/a.mp3")],
             history: vec![PathBuf::from("/music/c.mp3")],
+            eq_preset: Some("Bass".into()),
+            eq_preamp_db: -2.5,
+            eq_headroom_db: -3.0,
+            eq_limiter: true,
         }
     }
 

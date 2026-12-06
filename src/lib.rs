@@ -51,6 +51,18 @@ struct Cli {
     /// Music directory (default: last used one, otherwise a folder picker opens)
     #[arg(short, long, value_name = "DIRECTORY")]
     dir: Option<PathBuf>,
+    /// Binary PaP\x01 equalizer preset file to load at startup
+    #[arg(long, value_name = "FILE")]
+    eq_preset: Option<PathBuf>,
+    /// Override equalizer preamp in dB (-24..=24)
+    #[arg(long, value_name = "DB", allow_hyphen_values = true)]
+    eq_preamp: Option<f32>,
+    /// Override equalizer headroom in dB (-24..=0)
+    #[arg(long, value_name = "DB", allow_hyphen_values = true)]
+    eq_headroom: Option<f32>,
+    /// Enable the post-EQ peak limiter to prevent output clipping
+    #[arg(long)]
+    eq_limiter: bool,
 }
 
 // ───────────── app state ─────────────
@@ -93,8 +105,13 @@ struct App {
     /// Click regions of the last rendered frame.
     hits: HitMap,
     last_click: Option<(Instant, usize)>,
-    /// Active equalizer preset (index into `eq::PRESETS`), `None` = off.
+    /// Active equalizer preset (`0..eq::PRESETS.len()` = built-in, `eq::PRESETS.len()` = custom), `None` = off.
     eq_preset: Option<usize>,
+    /// Optional binary preset loaded from disk (`(display_name, preset)`).
+    custom_eq: Option<(String, eq::DecodedPreset)>,
+    eq_preamp_db: f32,
+    eq_headroom_db: f32,
+    eq_limiter: bool,
 }
 
 fn home() -> PathBuf {
@@ -114,6 +131,10 @@ impl App {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1);
+        let saved_eq_preset = cfg
+            .eq_preset
+            .as_deref()
+            .and_then(eq::preset_index_by_name);
         let mut app = App {
             lib: LibraryView::new(cfg.favorites, cfg.history),
             palette: CommandPalette::new(),
@@ -130,8 +151,24 @@ impl App {
             picker: None,
             hits: HitMap::default(),
             last_click: None,
-            eq_preset: None,
+            eq_preset: saved_eq_preset,
+            custom_eq: None,
+            eq_preamp_db: cfg.eq_preamp_db,
+            eq_headroom_db: cfg.eq_headroom_db,
+            eq_limiter: cfg.eq_limiter,
         };
+        if let Some(idx) = saved_eq_preset {
+            app.pb.set_equalizer(Some(&eq::PRESETS[idx]));
+        }
+        if app.eq_preamp_db != 0.0 {
+            app.pb.set_eq_preamp_db(Some(app.eq_preamp_db));
+        }
+        if app.eq_headroom_db != 0.0 {
+            app.pb.set_eq_headroom_db(Some(app.eq_headroom_db));
+        }
+        if app.eq_limiter {
+            app.pb.set_eq_limiter(true);
+        }
         match dir {
             Some(d) => app.load_dir(d),
             None => app.open_picker(),
@@ -140,6 +177,10 @@ impl App {
     }
 
     fn save_config(&self) {
+        let eq_preset = self
+            .eq_preset
+            .filter(|&i| i < eq::PRESETS.len())
+            .map(|i| eq::PRESETS[i].name.to_string());
         self.store.save(&Config {
             dir: self.dir.clone(),
             volume: self.pb.volume(),
@@ -148,6 +189,10 @@ impl App {
             lang: self.lang,
             favorites: self.lib.favorites.iter().cloned().collect(),
             history: self.lib.history.clone(),
+            eq_preset,
+            eq_preamp_db: self.eq_preamp_db,
+            eq_headroom_db: self.eq_headroom_db,
+            eq_limiter: self.eq_limiter,
         });
     }
 
@@ -278,10 +323,54 @@ impl App {
         self.save_config();
     }
 
+    fn eq_preset_name(&self) -> Option<&str> {
+        let idx = self.eq_preset?;
+        if idx < eq::PRESETS.len() {
+            Some(eq::PRESETS[idx].name)
+        } else {
+            self.custom_eq.as_ref().map(|(name, _)| name.as_str())
+        }
+    }
+
+    fn set_custom_eq_preset(&mut self, name: String, preset: eq::DecodedPreset) {
+        self.pb.set_equalizer_preset(Some(&preset));
+        self.custom_eq = Some((name, preset));
+        self.eq_preset = Some(eq::PRESETS.len());
+    }
+
     fn cycle_equalizer(&mut self) {
-        self.eq_preset = eq::cycle_preset(self.eq_preset);
-        self.pb
-            .set_equalizer(self.eq_preset.map(|i| &eq::PRESETS[i]));
+        let total = eq::PRESETS.len() + usize::from(self.custom_eq.is_some());
+        self.eq_preset = match self.eq_preset {
+            None => Some(0),
+            Some(i) if i + 1 < total => Some(i + 1),
+            Some(_) => None,
+        };
+        match self.eq_preset {
+            Some(i) if i < eq::PRESETS.len() => self.pb.set_equalizer(Some(&eq::PRESETS[i])),
+            Some(_) => {
+                let preset = self.custom_eq.as_ref().map(|(_, p)| p);
+                self.pb.set_equalizer_preset(preset);
+            }
+            None => self.pb.set_equalizer(None),
+        }
+        self.save_config();
+    }
+
+    fn toggle_eq_limiter(&mut self) {
+        self.eq_limiter = !self.eq_limiter;
+        self.pb.set_eq_limiter(self.eq_limiter);
+        self.save_config();
+    }
+
+    fn change_eq_preamp(&mut self, delta_db: f32) {
+        self.eq_preamp_db = (self.eq_preamp_db + delta_db).clamp(-24.0, 24.0);
+        let opt = if self.eq_preamp_db == 0.0 {
+            None
+        } else {
+            Some(self.eq_preamp_db)
+        };
+        self.pb.set_eq_preamp_db(opt);
+        self.save_config();
     }
 
     fn change_volume(&mut self, delta: f32) {
@@ -311,6 +400,9 @@ impl App {
                     self.lang.next()
                 }
             }
+            SettingAction::CycleEqualizer => return self.cycle_equalizer(),
+            SettingAction::ToggleLimiter => return self.toggle_eq_limiter(),
+            SettingAction::EqPreamp(d) => return self.change_eq_preamp(d),
             SettingAction::OpenFolder => return self.open_picker(),
             SettingAction::ClearHistory => self.lib.history.clear(),
             SettingAction::ClearFavorites => self.lib.favorites.clear(),
@@ -948,6 +1040,15 @@ impl App {
                     format!("{}%", (self.pb.volume() * 100.0).round() as u32),
                 ),
                 (s.set_language, format!("‹ {} ›", self.lang.display_name())),
+                (
+                    s.set_equalizer,
+                    self.eq_preset_name().unwrap_or(s.off).into(),
+                ),
+                (
+                    s.set_eq_limiter,
+                    if self.eq_limiter { s.on } else { s.off }.into(),
+                ),
+                (s.set_eq_preamp, format!("{:+.1} dB", self.eq_preamp_db)),
             ]
         } else {
             vec![
@@ -1125,8 +1226,12 @@ impl App {
             Some(t) => format!("{} / {}", fmt_time(pos), fmt_time(t)),
             None => fmt_time(pos),
         };
-        if let Some(i) = self.eq_preset {
-            label = format!("{label}  EQ {}", eq::PRESETS[i].name);
+        if let Some(name) = self.eq_preset_name() {
+            if self.eq_limiter {
+                label = format!("{label}  EQ {name} [LMT]");
+            } else {
+                label = format!("{label}  EQ {name}");
+            }
         }
         hits.gauge = bar;
         f.render_widget(
@@ -1141,7 +1246,7 @@ impl App {
 
     fn draw_footer(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
-        let eq_state = self.eq_preset.map(|i| eq::PRESETS[i].name).unwrap_or(s.off);
+        let eq_state = self.eq_preset_name().unwrap_or(s.off);
         let eq_desc = format!("{}: {eq_state}", s.foot_equalizer);
         let items: [(&str, &str, Click); 5] = [
             ("/", s.foot_commands, Click::OpenCommands),
@@ -1340,7 +1445,35 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => cfg.dir.clone(),
     };
     let backend = RodioAdapter::open(cfg.volume)?;
+    let loaded_preset = match cli.eq_preset {
+        Some(path) => {
+            let preset = eq::load_pap1_file(&path)
+                .map_err(|e| format!("Failed to load EQ preset {}: {e}", path.display()))?;
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Custom")
+                .to_string();
+            Some((name, preset))
+        }
+        None => None,
+    };
     let mut app = App::new(dir, cfg, Box::new(backend), store);
+    if let Some(preamp) = cli.eq_preamp {
+        app.eq_preamp_db = preamp.clamp(-24.0, 24.0);
+        app.pb.set_eq_preamp_db(Some(app.eq_preamp_db));
+    }
+    if let Some(headroom) = cli.eq_headroom {
+        app.eq_headroom_db = headroom.clamp(-24.0, 0.0);
+        app.pb.set_eq_headroom_db(Some(app.eq_headroom_db));
+    }
+    if cli.eq_limiter {
+        app.eq_limiter = true;
+        app.pb.set_eq_limiter(true);
+    }
+    if let Some((name, preset)) = loaded_preset {
+        app.set_custom_eq_preset(name, preset);
+    }
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let result = run_app(&mut terminal, &mut app);

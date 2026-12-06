@@ -9,6 +9,7 @@ pub enum SettingAction {
     Volume(f32),
     /// Next (+1) or previous (-1) language.
     Language(isize),
+    CycleTheme,
     CycleEqualizer,
     ToggleLimiter,
     /// Preamp change in dB (+1.0 / -1.0).
@@ -26,7 +27,7 @@ pub struct SettingsPanel {
 
 impl SettingsPanel {
     pub fn row_count(&self) -> usize {
-        if self.tab == 0 { 7 } else { 3 }
+        if self.tab == 0 { 8 } else { 3 }
     }
 
     pub fn reset_row(&mut self) {
@@ -69,9 +70,10 @@ impl SettingsPanel {
             (0, 1) => Some(SettingAction::ToggleShuffle),
             (0, 2) => Some(SettingAction::Volume(0.05 * step as f32)),
             (0, 3) => Some(SettingAction::Language(step)),
-            (0, 4) => Some(SettingAction::CycleEqualizer),
-            (0, 5) => Some(SettingAction::ToggleLimiter),
-            (0, 6) => Some(SettingAction::EqPreamp(step as f32)),
+            (0, 4) => Some(SettingAction::CycleTheme),
+            (0, 5) => Some(SettingAction::CycleEqualizer),
+            (0, 6) => Some(SettingAction::ToggleLimiter),
+            (0, 7) => Some(SettingAction::EqPreamp(step as f32)),
             (1, 0) => Some(SettingAction::OpenFolder),
             (1, 1) => Some(SettingAction::ClearHistory),
             (1, 2) => Some(SettingAction::ClearFavorites),
@@ -85,9 +87,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn playback_tab_has_seven_rows_and_library_tab_three() {
+    fn playback_tab_has_eight_rows_and_library_tab_three() {
         let mut s = SettingsPanel::default();
-        assert_eq!(s.row_count(), 7);
+        assert_eq!(s.row_count(), 8);
         s.set_tab(1);
         assert_eq!(s.row_count(), 3);
     }
@@ -105,7 +107,7 @@ mod tests {
     fn rows_wrap() {
         let mut s = SettingsPanel::default();
         s.prev_row();
-        assert_eq!(s.row, 6);
+        assert_eq!(s.row, 7);
         s.next_row();
         assert_eq!(s.row, 0);
     }
@@ -127,6 +129,7 @@ mod tests {
             SettingAction::ToggleShuffle,
             SettingAction::Volume(0.05),
             SettingAction::Language(1),
+            SettingAction::CycleTheme,
             SettingAction::CycleEqualizer,
             SettingAction::ToggleLimiter,
             SettingAction::EqPreamp(1.0),

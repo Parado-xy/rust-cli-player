@@ -98,6 +98,9 @@ impl Playback {
     pub fn volume(&self) -> f32 {
         self.volume
     }
+    pub fn spectrum(&self) -> [f32; 10] {
+        self.backend.spectrum()
+    }
 
     // ───── commands ─────
 

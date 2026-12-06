@@ -8,6 +8,39 @@ use std::{
 
 pub const HISTORY_LIMIT: usize = 30;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    Auto,
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Dark,
+            Self::Dark => Self::Light,
+            Self::Light => Self::Auto,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "dark" => Self::Dark,
+            "light" => Self::Light,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub dir: Option<PathBuf>,
@@ -15,6 +48,7 @@ pub struct Config {
     pub repeat: Repeat,
     pub shuffle: bool,
     pub lang: Lang,
+    pub theme: ThemeMode,
     pub favorites: Vec<PathBuf>,
     pub history: Vec<PathBuf>,
     pub eq_preset: Option<String>,
@@ -31,6 +65,7 @@ impl Default for Config {
             repeat: Repeat::All,
             shuffle: false,
             lang: Lang::En,
+            theme: ThemeMode::Auto,
             favorites: vec![],
             history: vec![],
             eq_preset: None,
@@ -60,6 +95,7 @@ impl Config {
                 }
                 "shuffle" => c.shuffle = v == "true",
                 "lang" => c.lang = Lang::from_code(v),
+                "theme" => c.theme = ThemeMode::from_key(v),
                 "fav" if !v.is_empty() => c.favorites.push(PathBuf::from(v)),
                 "hist" if !v.is_empty() => c.history.push(PathBuf::from(v)),
                 "eq_preset" if !v.is_empty() && !v.eq_ignore_ascii_case("off") => {
@@ -87,6 +123,9 @@ impl Config {
         s.push_str(&format!("repeat={}\n", self.repeat.key()));
         s.push_str(&format!("shuffle={}\n", self.shuffle));
         s.push_str(&format!("lang={}\n", self.lang.code()));
+        if self.theme != ThemeMode::Auto {
+            s.push_str(&format!("theme={}\n", self.theme.key()));
+        }
         if let Some(p) = &self.eq_preset {
             s.push_str(&format!("eq_preset={p}\n"));
         }
@@ -195,6 +234,7 @@ mod tests {
             repeat: Repeat::One,
             shuffle: true,
             lang: Lang::Zh,
+            theme: ThemeMode::Light,
             favorites: vec![PathBuf::from("/music/b.mp3"), PathBuf::from("/music/a.mp3")],
             history: vec![PathBuf::from("/music/c.mp3")],
             eq_preset: Some("Bass".into()),

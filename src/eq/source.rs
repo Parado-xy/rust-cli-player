@@ -54,6 +54,7 @@ impl<S: Source> EqSource<S> {
         }
         if let Ok(mut eq) = self.eq.lock() {
             eq.process(&mut self.buf);
+            eq.analyze_spectrum(&self.buf);
         }
         true
     }

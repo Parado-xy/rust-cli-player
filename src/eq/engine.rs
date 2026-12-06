@@ -74,6 +74,7 @@ pub struct Equalizer {
     input_ramp: GainRamp,
     master_ramp: GainRamp,
     limiter: Limiter,
+    spectrum: [f32; 10],
     parametric: bool,
     enabled: bool,
 }
@@ -96,8 +97,57 @@ impl Equalizer {
             input_ramp: GainRamp::new(1.0),
             master_ramp: GainRamp::new(1.0),
             limiter: Limiter::new(rate, ch),
+            spectrum: [0.0; 10],
             parametric: true,
             enabled: true,
+        }
+    }
+
+    /// Smoothed 10-band audio spectrum levels (`0.0..=1.0`) for live visualization.
+    pub fn spectrum(&self) -> [f32; 10] {
+        self.spectrum
+    }
+
+    /// Update the 10-band spectrum meter from an interleaved PCM block using Goertzel DFT bins.
+    pub fn analyze_spectrum(&mut self, samples: &[f32]) {
+        const PROBE_HZ: [f32; 10] = [
+            60.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 6500.0, 10000.0, 14000.0,
+        ];
+        let ch = self.channels.max(1);
+        let frames = samples.len() / ch;
+        if frames < 16 {
+            return;
+        }
+        let inv_n = 1.0_f32 / frames as f32;
+        let rate = self.rate.max(8_000) as f32;
+        for (band_idx, &hz) in PROBE_HZ.iter().enumerate() {
+            let f = hz.min(rate * 0.45);
+            let w = 2.0 * std::f32::consts::PI * f / rate;
+            let coeff = 2.0 * w.cos();
+            let mut s1 = 0.0_f32;
+            let mut s2 = 0.0_f32;
+            for frame in samples.chunks_exact(ch) {
+                let mut mono = 0.0_f32;
+                for &v in frame {
+                    mono += v;
+                }
+                mono /= ch as f32;
+                let s0 = mono + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0) * inv_n * inv_n;
+            let mag = power.sqrt();
+            // Map -52 dB .. -4 dB to 0.0 ..= 1.0 with slight high-frequency tilt compensation.
+            let tilt_db = band_idx as f32 * 1.4;
+            let db = 20.0 * (mag + 1e-6).log10() + tilt_db;
+            let level = ((db + 52.0) / 48.0).clamp(0.0, 1.0);
+            let prev = self.spectrum[band_idx];
+            self.spectrum[band_idx] = if level > prev {
+                prev + (level - prev) * 0.65
+            } else {
+                prev + (level - prev) * 0.25
+            };
         }
     }
 
@@ -257,6 +307,7 @@ impl Equalizer {
             st.state.fill(BiquadState::default());
         }
         self.limiter.reset();
+        self.spectrum = [0.0; 10];
     }
 
     /// Process interleaved samples in place, ramping input and master gains

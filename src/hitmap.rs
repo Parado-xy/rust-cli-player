@@ -18,6 +18,17 @@ pub enum Click {
     StarCurrent,
     FavoriteKey,
     CycleEqualizer,
+    OpenEqPresets,
+    ToggleLimiter,
+    ToggleShuffle,
+    CycleRepeat,
+    VolDown,
+    VolUp,
+    NavLibrary,
+    NavFavorites,
+    NavHistory,
+    NavSettings,
+    NavFolder,
     HelpKey,
     QuitKey,
     BackToLibrary,
@@ -34,6 +45,7 @@ pub enum HitTarget {
     /// Row within the settings rows (not scrolled).
     SettingsRow(usize),
     ListRow(usize),
+    EqPresetRow(usize),
     PickerRow(usize),
     PickerSelect,
 }
@@ -52,6 +64,10 @@ pub struct HitMap {
     pub picker_list: Rect,
     pub picker_offset: usize,
     pub picker_select: Rect,
+    /// While the EQ preset browser is open it takes clicks.
+    pub eq_presets_open: bool,
+    pub eq_presets_list: Rect,
+    pub eq_presets_offset: usize,
 }
 
 pub fn contains(r: Rect, x: u16, y: u16) -> bool {
@@ -68,6 +84,15 @@ impl HitMap {
             } else if contains(self.picker_list, x, y) {
                 Some(HitTarget::PickerRow(
                     self.picker_offset + (y - self.picker_list.y) as usize,
+                ))
+            } else {
+                None
+            };
+        }
+        if self.eq_presets_open {
+            return if contains(self.eq_presets_list, x, y) {
+                Some(HitTarget::EqPresetRow(
+                    self.eq_presets_offset + (y - self.eq_presets_list.y) as usize,
                 ))
             } else {
                 None

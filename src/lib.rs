@@ -12,12 +12,13 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
     DefaultTerminal, Frame,
 };
 mod audio;
 mod config;
 pub mod eq;
+mod eq_browser;
 mod hitmap;
 mod i18n;
 mod library;
@@ -25,9 +26,11 @@ mod palette;
 mod picker;
 mod playback;
 mod settings;
+mod theme;
 
 use audio::{AudioBackend, RodioAdapter};
-use config::{Config, ConfigStore, FileConfigStore, MemoryConfigStore};
+use config::{Config, ConfigStore, FileConfigStore, MemoryConfigStore, ThemeMode};
+use eq_browser::EqPresetBrowser;
 use hitmap::{Click, HitMap, HitTarget};
 use i18n::{char_width, display_width, Lang, Strings};
 use library::{scan, LibraryView, View};
@@ -39,10 +42,10 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use theme::Theme;
 
-const ACCENT: Color = Color::Rgb(118, 92, 232);
-const TEAL: Color = Color::Rgb(0, 128, 138);
-const AMBER: Color = Color::Rgb(190, 100, 20);
+const TEAL: Color = Theme::DARK.teal;
+const AMBER: Color = Theme::DARK.amber;
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 #[derive(Parser)]
@@ -97,11 +100,14 @@ struct App {
     pb: Playback,
     store: Box<dyn ConfigStore>,
     lang: Lang,
+    theme_mode: ThemeMode,
+    theme: Theme,
     message: Option<Notice>,
     show_help: bool,
     quit: bool,
     dir: Option<PathBuf>,
     picker: Option<Picker>,
+    eq_browser: Option<EqPresetBrowser>,
     /// Click regions of the last rendered frame.
     hits: HitMap,
     last_click: Option<(Instant, usize)>,
@@ -144,11 +150,14 @@ impl App {
             pb: Playback::new(backend, cfg.volume, cfg.repeat, cfg.shuffle, seed),
             store,
             lang: cfg.lang,
+            theme_mode: cfg.theme,
+            theme: Theme::for_mode(cfg.theme),
             message: None,
             show_help: false,
             quit: false,
             dir: None,
             picker: None,
+            eq_browser: None,
             hits: HitMap::default(),
             last_click: None,
             eq_preset: saved_eq_preset,
@@ -187,6 +196,7 @@ impl App {
             repeat: self.pb.repeat,
             shuffle: self.pb.shuffle,
             lang: self.lang,
+            theme: self.theme_mode,
             favorites: self.lib.favorites.iter().cloned().collect(),
             history: self.lib.history.clone(),
             eq_preset,
@@ -400,6 +410,10 @@ impl App {
                     self.lang.next()
                 }
             }
+            SettingAction::CycleTheme => {
+                self.theme_mode = self.theme_mode.next();
+                self.theme = Theme::for_mode(self.theme_mode);
+            }
             SettingAction::CycleEqualizer => return self.cycle_equalizer(),
             SettingAction::ToggleLimiter => return self.toggle_eq_limiter(),
             SettingAction::EqPreamp(d) => return self.change_eq_preamp(d),
@@ -430,6 +444,41 @@ impl App {
                 self.toggle_favorite(target);
             }
             Click::CycleEqualizer => self.cycle_equalizer(),
+            Click::OpenEqPresets => {
+                self.eq_browser = Some(EqPresetBrowser::discover());
+            }
+            Click::ToggleLimiter => self.toggle_eq_limiter(),
+            Click::ToggleShuffle => {
+                self.pb.shuffle = !self.pb.shuffle;
+                self.save_config();
+            }
+            Click::CycleRepeat => {
+                self.pb.repeat = self.pb.repeat.next();
+                self.save_config();
+            }
+            Click::VolDown => self.change_volume(-0.05),
+            Click::VolUp => self.change_volume(0.05),
+            Click::NavLibrary => {
+                self.query.clear();
+                self.focus = Focus::Main;
+                self.set_view(View::Library);
+            }
+            Click::NavFavorites => {
+                self.query.clear();
+                self.focus = Focus::Main;
+                self.set_view(View::Favorites);
+            }
+            Click::NavHistory => {
+                self.query.clear();
+                self.focus = Focus::Main;
+                self.set_view(View::History);
+            }
+            Click::NavSettings => {
+                self.query.clear();
+                self.focus = Focus::Main;
+                self.set_view(View::Settings);
+            }
+            Click::NavFolder => self.open_picker(),
             Click::HelpKey => self.show_help = !self.show_help,
             Click::QuitKey => self.quit = true,
             Click::BackToLibrary => self.set_view(View::Library),
@@ -468,12 +517,26 @@ impl App {
             }
             // The folder picker handles its own clicks (see `picker_mouse`).
             HitTarget::PickerRow(_) | HitTarget::PickerSelect => {}
+            HitTarget::EqPresetRow(pos) => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    if pos < b.results.len() {
+                        b.state.select(Some(pos));
+                        let picked = b.results[pos].clone();
+                        self.set_custom_eq_preset(picked.name, picked.preset);
+                        self.eq_browser = None;
+                    }
+                }
+            }
         }
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
         if self.picker.is_some() {
             self.picker_mouse(m);
+            return;
+        }
+        if self.eq_browser.is_some() {
+            self.eq_browser_mouse(m);
             return;
         }
         if self.show_help {
@@ -556,6 +619,87 @@ impl App {
         }
     }
 
+    fn eq_browser_mouse(&mut self, m: MouseEvent) {
+        let target = self.hits.hit_test(m.column, m.row);
+        match (m.kind, target) {
+            (MouseEventKind::ScrollUp, _) => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.move_sel(-3);
+                }
+            }
+            (MouseEventKind::ScrollDown, _) => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.move_sel(3);
+                }
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(HitTarget::EqPresetRow(pos))) => {
+                self.on_hit(HitTarget::EqPresetRow(pos));
+            }
+            (MouseEventKind::Down(MouseButton::Left), None) => {
+                self.eq_browser = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn eq_browser_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => self.eq_browser = None,
+            KeyCode::Down => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.move_sel(1);
+                }
+            }
+            KeyCode::Up => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.move_sel(-1);
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.move_sel(10);
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.move_sel(-10);
+                }
+            }
+            KeyCode::Enter => {
+                let picked = self
+                    .eq_browser
+                    .as_ref()
+                    .and_then(|b| b.selected().cloned());
+                if let Some(p) = picked {
+                    self.set_custom_eq_preset(p.name, p.preset);
+                }
+                self.eq_browser = None;
+            }
+            KeyCode::Char(' ') => {
+                let picked = self
+                    .eq_browser
+                    .as_ref()
+                    .and_then(|b| b.selected().cloned());
+                if let Some(p) = picked {
+                    self.set_custom_eq_preset(p.name, p.preset);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.query.pop();
+                    b.refresh();
+                }
+            }
+            KeyCode::Char(ch) => {
+                if let Some(b) = self.eq_browser.as_mut() {
+                    b.query.push(ch);
+                    b.refresh();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn on_key(&mut self, code: KeyCode, mods: KeyModifiers) {
         if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
             self.quit = true;
@@ -563,6 +707,10 @@ impl App {
         }
         if self.picker.is_some() {
             self.picker_key(code);
+            return;
+        }
+        if self.eq_browser.is_some() {
+            self.eq_browser_key(code);
             return;
         }
         if self.show_help {
@@ -668,6 +816,14 @@ impl App {
                 self.save_config();
             }
             KeyCode::Char('e') | KeyCode::Char('E') => self.cycle_equalizer(),
+            KeyCode::Char('P') => self.eq_browser = Some(EqPresetBrowser::discover()),
+            KeyCode::Char('L') => self.toggle_eq_limiter(),
+            KeyCode::Char('[') => self.change_eq_preamp(-1.0),
+            KeyCode::Char(']') => self.change_eq_preamp(1.0),
+            KeyCode::Char('1') => self.do_click(Click::NavLibrary),
+            KeyCode::Char('2') => self.do_click(Click::NavFavorites),
+            KeyCode::Char('3') => self.do_click(Click::NavHistory),
+            KeyCode::Char('4') => self.do_click(Click::NavSettings),
             KeyCode::Char('z') => {
                 self.pb.shuffle = !self.pb.shuffle;
                 self.save_config();
@@ -697,58 +853,81 @@ impl App {
         let area = f.area();
         let mut hits = HitMap::default();
 
-        let width = area.width.min(72);
-        let col = |r: Rect| Rect {
-            x: r.x + (r.width.saturating_sub(width)) / 2,
-            width: width.min(r.width),
-            ..r
-        };
+        // Fill full screen with deep dark canvas so it looks modern even in light terminals.
+        f.render_widget(
+            Block::default().style(Style::new().bg(self.theme.bg_base).fg(self.theme.text_primary)),
+            area,
+        );
 
-        let show_banner = area.height >= 22;
-        let show_now = self.pb.current().is_some() || self.message.is_some();
-        let banner_h: u16 = if show_banner { 7 } else { 0 };
-        // The bordered player needs two inner rows: title and progress gauge.
-        let now_h: u16 = if show_now { 4 } else { 0 };
-        let main_h: u16 = if self.is_slash_mode() || self.lib.view == View::Settings {
-            9
+        let outer = if area.width >= 90 && area.height >= 16 {
+            Rect {
+                x: area.x + 1,
+                y: area.y,
+                width: area.width.saturating_sub(2),
+                height: area.height,
+            }
         } else {
-            area.height
-                .saturating_sub(banner_h + now_h + 6)
-                .clamp(6, 13)
+            area
         };
-        let content_h = banner_h + 3 + 1 + main_h + if show_now { now_h + 1 } else { 0 };
-        let top_pad = area.height.saturating_sub(content_h + 2) / 2;
 
-        let [_, banner, search, _, main, _, now, _, footer] = Layout::vertical([
-            Constraint::Length(top_pad),
-            Constraint::Length(banner_h),
-            Constraint::Length(3),
-            Constraint::Length(1),
-            Constraint::Length(main_h),
-            Constraint::Min(0),
-            Constraint::Length(now_h),
-            Constraint::Length(if show_now { 1 } else { 0 }),
+        let [body, dock, footer] = Layout::vertical([
+            Constraint::Min(8),
+            Constraint::Length(4),
             Constraint::Length(1),
         ])
-        .areas(area);
+        .areas(outer);
 
-        if show_banner {
-            self.draw_banner(f, col(banner));
-        }
-        self.draw_search(f, &mut hits, col(search));
-        if self.is_slash_mode() {
-            self.draw_commands(f, &mut hits, col(main));
-        } else if self.lib.view == View::Settings {
-            self.draw_settings(f, &mut hits, col(main));
+        let show_sidebar = outer.width >= 76;
+        let show_right = outer.width >= 108;
+
+        let center_area = if show_sidebar && show_right {
+            let [left, _, center, _, right] = Layout::horizontal([
+                Constraint::Length(24),
+                Constraint::Length(1),
+                Constraint::Min(40),
+                Constraint::Length(1),
+                Constraint::Length(32),
+            ])
+            .areas(body);
+            self.draw_sidebar(f, &mut hits, left);
+            self.draw_right_panel(f, &mut hits, right);
+            center
+        } else if show_sidebar {
+            let [left, _, center] = Layout::horizontal([
+                Constraint::Length(22),
+                Constraint::Length(1),
+                Constraint::Min(40),
+            ])
+            .areas(body);
+            self.draw_sidebar(f, &mut hits, left);
+            center
         } else {
-            self.draw_list(f, &mut hits, col(main));
+            body
+        };
+
+        let [search, main] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Min(5),
+        ])
+        .areas(center_area);
+
+        self.draw_search(f, &mut hits, search);
+        if self.is_slash_mode() {
+            self.draw_commands(f, &mut hits, main);
+        } else if self.lib.view == View::Settings {
+            self.draw_settings(f, &mut hits, main);
+        } else {
+            self.draw_list(f, &mut hits, main);
         }
-        if show_now {
-            self.draw_now_playing(f, &mut hits, col(now));
-        }
+
+        self.draw_now_playing(f, &mut hits, dock);
         self.draw_footer(f, &mut hits, footer);
+
         if self.show_help {
             self.draw_help(f, area);
+        }
+        if self.eq_browser.is_some() {
+            self.draw_eq_browser(f, &mut hits, area);
         }
         if self.picker.is_some() {
             self.draw_picker(f, &mut hits, area);
@@ -756,37 +935,388 @@ impl App {
         self.hits = hits;
     }
 
-    fn draw_banner(&self, f: &mut Frame, area: Rect) {
-        const GLYPHS: [[&str; 5]; 8] = [
-            ["█   █", "██ ██", "█ █ █", "█   █", "█   █"], // M
-            ["█   █", "█   █", "█   █", "█   █", " ███ "], // U
-            [" ████", "█    ", " ███ ", "    █", "████ "], // S
-            ["███", " █ ", " █ ", " █ ", "███"],           // I
-            [" ████", "█    ", "█    ", "█    ", " ████"], // C
-            ["████ ", "█   █", "████ ", "█   █", "████ "], // B
-            [" ███ ", "█   █", "█   █", "█   █", " ███ "], // O
-            ["█   █", " █ █ ", "  █  ", " █ █ ", "█   █"], // X
+    fn draw_sidebar(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
+        let s = self.lang.strings();
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(self.theme.border_muted)
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        if inner.height < 4 || inner.width < 10 {
+            return;
+        }
+
+        let [brand_r, _, nav_r] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Min(5),
+        ])
+        .areas(inner);
+
+        // Brand header
+        let brand = vec![
+            Line::from(vec![
+                Span::styled(" ♪ ", Style::new().fg(self.theme.teal).bold()),
+                Span::styled("MUSICBOX", Style::new().fg(self.theme.text_primary).bold()),
+            ]),
+            Line::from(Span::styled(
+                format!("   v{}", env!("CARGO_PKG_VERSION")),
+                Style::new().fg(self.theme.text_muted),
+            )),
         ];
-        let mut lines: Vec<Line> = (0..5)
-            .map(|row| {
-                let text = GLYPHS.iter().map(|g| g[row]).collect::<Vec<_>>().join("  ");
-                Line::from(text.fg(ACCENT).bold())
+        f.render_widget(Paragraph::new(brand), brand_r);
+
+        // Uniform 1-cell icons so every label starts on the exact same column.
+        let nav_items: [(&str, &str, Option<usize>, bool, Click); 6] = [
+            (
+                "♪",
+                s.view_library,
+                Some(self.lib.songs.len()),
+                self.lib.view == View::Library && !self.is_slash_mode() && self.eq_browser.is_none(),
+                Click::NavLibrary,
+            ),
+            (
+                "★",
+                s.view_favorites,
+                Some(self.lib.favorites.len()),
+                self.lib.view == View::Favorites,
+                Click::NavFavorites,
+            ),
+            (
+                "↺",
+                s.view_history,
+                Some(self.lib.history.len()),
+                self.lib.view == View::History,
+                Click::NavHistory,
+            ),
+            (
+                "≈",
+                "Presets EQ",
+                None,
+                self.eq_browser.is_some(),
+                Click::OpenEqPresets,
+            ),
+            (
+                "≡",
+                s.settings_title,
+                None,
+                self.lib.view == View::Settings,
+                Click::NavSettings,
+            ),
+            ("▸", s.set_folder, None, false, Click::NavFolder),
+        ];
+
+        let w = nav_r.width as usize;
+        for (idx, (icon, raw_label, count, active, click)) in nav_items.into_iter().enumerate() {
+            let y = nav_r.y + idx as u16;
+            if y >= nav_r.y + nav_r.height {
+                break;
+            }
+            let row_rect = Rect {
+                x: nav_r.x,
+                y,
+                width: nav_r.width,
+                height: 1,
+            };
+            hits.buttons.push((row_rect, click));
+
+            let cnt_str = count.map(|n| format!("{n}")).unwrap_or_default();
+            // Fixed prefix: "▎ ♪ " = 4 cells, suffix: " {cnt} " = cnt_str.len() + 2
+            let max_lbl = w.saturating_sub(4 + cnt_str.len() + 2);
+            let mut label = String::new();
+            let mut lbl_w = 0usize;
+            for ch in raw_label.chars() {
+                let cw = char_width(ch);
+                if lbl_w + cw > max_lbl {
+                    if max_lbl > 1 {
+                        label.pop();
+                        label.push('…');
+                    }
+                    break;
+                }
+                label.push(ch);
+                lbl_w += cw;
+            }
+            let actual_lbl_w = display_width(&label);
+            let pad = w.saturating_sub(4 + actual_lbl_w + cnt_str.len() + 1);
+            let prefix = if active { "▎" } else { " " };
+
+            let line = if active {
+                Line::from(vec![
+                    Span::styled(prefix, Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight).bold()),
+                    Span::styled(format!(" {icon} "), Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight).bold()),
+                    Span::styled(label, Style::new().fg(self.theme.text_primary).bg(self.theme.bg_highlight).bold()),
+                    Span::styled(" ".repeat(pad), Style::new().bg(self.theme.bg_highlight)),
+                    Span::styled(format!("{cnt_str} "), Style::new().fg(self.theme.teal).bg(self.theme.bg_highlight)),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::raw(prefix),
+                    Span::styled(format!(" {icon} "), Style::new().fg(self.theme.text_muted)),
+                    Span::styled(label, Style::new().fg(self.theme.text_primary)),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(format!("{cnt_str} "), Style::new().fg(self.theme.text_muted)),
+                ])
+            };
+            f.render_widget(Paragraph::new(line), row_rect);
+        }
+    }
+
+    fn draw_right_panel(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
+        let s = self.lang.strings();
+        let eq_name = self.eq_preset_name().unwrap_or(s.off);
+        let eq_block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(if self.eq_preset.is_some() {
+                self.theme.accent
+            } else {
+                self.theme.border_muted
+            })
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .title(Line::from(" EQUALIZER ").fg(self.theme.teal).bold())
+            .title(Line::from(format!(" {eq_name} ")).fg(self.theme.accent).right_aligned());
+        let eq_in = eq_block.inner(area);
+        f.render_widget(eq_block, area);
+        if eq_in.height < 8 || eq_in.width < 24 {
+            return;
+        }
+
+        // Extract 10 band gains in dB for the visual bar graph
+        let gains: [f32; 10] = match self.eq_preset {
+            Some(i) if i < eq::PRESETS.len() => eq::PRESETS[i].gains_db,
+            Some(_) => {
+                let mut g = [0.0_f32; 10];
+                if let Some((_, p)) = &self.custom_eq {
+                    for (slot, band) in g.iter_mut().zip(p.bands.iter()) {
+                        *slot = band.gain_db;
+                    }
+                }
+                g
+            }
+            None => [0.0_f32; 10],
+        };
+
+        let mode_lbl = match self.eq_preset {
+            Some(i) if i < eq::PRESETS.len() => "Graphic 10-band",
+            Some(_) => {
+                if self.custom_eq.as_ref().is_some_and(|(_, p)| p.parametric) {
+                    "Parametric"
+                } else {
+                    "Graphic"
+                }
+            }
+            None => "Bypass",
+        };
+
+        const BLOCKS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let is_playing = self.pb.current().is_some() && !self.pb.is_paused();
+        let spec = self.pb.spectrum();
+        let bar_rows = (eq_in.height.saturating_sub(7) as usize).clamp(5, 10);
+        let mut eq_lines: Vec<Line> = Vec::with_capacity(bar_rows + 7);
+        eq_lines.push(Line::from(vec![
+            Span::styled(" Mode   ", Style::new().fg(self.theme.text_muted)),
+            Span::styled(mode_lbl, Style::new().fg(self.theme.text_primary).bold()),
+        ]));
+        eq_lines.push(Line::from(""));
+
+        for row in (0..bar_rows).rev() {
+            let mut spans = vec![Span::raw(" ")];
+            for (bi, &db) in gains.iter().enumerate() {
+                let norm = if is_playing {
+                    let curve_bias = ((db + 6.0) / 12.0).clamp(0.0, 1.0);
+                    (spec[bi] * 0.85 + curve_bias * 0.25).clamp(0.05, 1.0)
+                } else {
+                    ((db + 6.0) / 12.0).clamp(0.0, 1.0)
+                };
+                let total_eighths = (norm * (bar_rows * 8) as f32).round() as usize;
+                let row_base = row * 8;
+                let fill = total_eighths.saturating_sub(row_base).min(8);
+                let ch = BLOCKS[fill];
+                let col = if is_playing {
+                    if row + 1 == bar_rows {
+                        self.theme.emerald
+                    } else if db > 0.25 {
+                        self.theme.teal
+                    } else if db < -0.25 {
+                        self.theme.accent
+                    } else {
+                        self.theme.teal
+                    }
+                } else if self.eq_preset.is_none() {
+                    self.theme.border_muted
+                } else if db > 0.25 {
+                    self.theme.teal
+                } else if db < -0.25 {
+                    self.theme.accent
+                } else {
+                    self.theme.text_muted
+                };
+                spans.push(Span::styled(format!("{ch}{ch}"), Style::new().fg(col)));
+                spans.push(Span::raw(" "));
+            }
+            eq_lines.push(Line::from(spans));
+        }
+        eq_lines.push(Line::from(Span::styled(
+            " 31 62 12 25 50 1K 2K 4K 8K 16",
+            Style::new().fg(self.theme.text_muted),
+        )));
+        eq_lines.push(Line::from(""));
+        eq_lines.push(Line::from(vec![
+            Span::styled(" Preamp ", Style::new().fg(self.theme.text_muted)),
+            Span::styled(
+                format!("{:+.1} dB", self.eq_preamp_db),
+                Style::new().fg(self.theme.teal).bold(),
+            ),
+            Span::styled("  [ / ]", Style::new().fg(self.theme.text_muted)),
+        ]));
+        eq_lines.push(Line::from(""));
+        let lmt_pill = if self.eq_limiter {
+            Span::styled(" [L] LMT ON ", Style::new().fg(self.theme.bg_base).bg(self.theme.emerald).bold())
+        } else {
+            Span::styled(" [L] LMT OFF ", Style::new().fg(self.theme.text_muted).bg(self.theme.bg_highlight))
+        };
+        let btn_line_idx = eq_lines.len() as u16;
+        eq_lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(" [P] Presets ", Style::new().fg(self.theme.text_primary).bg(self.theme.bg_highlight)),
+            Span::raw(" "),
+            lmt_pill,
+        ]));
+        f.render_widget(Paragraph::new(eq_lines), eq_in);
+
+        let btn_y = eq_in.y + btn_line_idx;
+        if btn_y < eq_in.y + eq_in.height {
+            hits.buttons.push((
+                Rect {
+                    x: eq_in.x + 1,
+                    y: btn_y,
+                    width: 13,
+                    height: 1,
+                },
+                Click::OpenEqPresets,
+            ));
+            hits.buttons.push((
+                Rect {
+                    x: eq_in.x + 15,
+                    y: btn_y,
+                    width: 13,
+                    height: 1,
+                },
+                Click::ToggleLimiter,
+            ));
+        }
+    }
+
+    fn draw_eq_browser(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
+        let t = self.theme;
+        let Some(b) = self.eq_browser.as_mut() else {
+            return;
+        };
+        let w = 82.min(area.width.saturating_sub(2)).max(40.min(area.width));
+        let h = area.height.saturating_sub(4).clamp(10, 26).min(area.height);
+        let r = Rect {
+            x: area.x + (area.width.saturating_sub(w)) / 2,
+            y: area.y + (area.height.saturating_sub(h)) / 2,
+            width: w,
+            height: h,
+        };
+        f.render_widget(Clear, r);
+        let title = format!(" EQ Presets ({}) ", b.total_catalog_count());
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(t.accent)
+            .style(Style::new().bg(t.bg_surface).fg(t.text_primary))
+            .title(Line::from(title).fg(t.teal).bold())
+            .title_bottom(
+                Line::from(" Type to search · Enter apply · Space preview · Esc close ")
+                    .fg(t.text_muted),
+            );
+        let inner = block.inner(r);
+        f.render_widget(block, r);
+        if inner.height < 4 {
+            return;
+        }
+        let [search_r, _, list_r] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(inner);
+
+        let search_line = if b.query.is_empty() {
+            Line::from(vec![
+                Span::styled(" ⌕ ", Style::new().fg(t.teal).bold()),
+                Span::styled(
+                    "Search headphones or preset (e.g. Sony, Sennheiser, PA-CEQ, Bass)…",
+                    Style::new().fg(t.text_muted),
+                ),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(" ⌕ ", Style::new().fg(t.teal).bold()),
+                Span::styled(b.query.clone(), Style::new().fg(t.text_primary).bold()),
+                Span::styled("▏", Style::new().fg(t.teal)),
+                Span::styled(
+                    format!("  ({} shown)", b.results.len()),
+                    Style::new().fg(t.text_muted),
+                ),
+            ])
+        };
+        f.render_widget(Paragraph::new(search_line), search_r);
+
+        hits.eq_presets_open = true;
+        hits.eq_presets_list = list_r;
+        let inner_w = list_r.width as usize;
+        let items: Vec<ListItem> = b
+            .results
+            .iter()
+            .map(|item| {
+                let mode = if item.preset.parametric { "PARAM" } else { "GRAPH" };
+                let mode_col = if item.preset.parametric { t.accent } else { t.teal };
+                let right = format!(" {} ({}b) ", mode, item.preset.bands.len());
+                let room = inner_w.saturating_sub(right.len() + 2);
+                let mut name: String = item.name.chars().take(room).collect();
+                if item.name.chars().count() > room && room > 1 {
+                    name.pop();
+                    name.push('…');
+                }
+                let pad = room.saturating_sub(name.chars().count());
+                ListItem::new(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(name, Style::new().fg(t.text_primary)),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(right, Style::new().fg(mode_col).bold()),
+                ]))
             })
             .collect();
-        lines.push(
-            Line::from(format!("v{}", env!("CARGO_PKG_VERSION")).dark_gray()).right_aligned(),
+        f.render_stateful_widget(
+            List::new(items)
+                .style(Style::new().bg(t.bg_surface).fg(t.text_primary))
+                .highlight_style(
+                    Style::new()
+                        .bg(t.bg_highlight)
+                        .fg(t.text_primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            list_r,
+            &mut b.state,
         );
-        f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+        hits.eq_presets_offset = b.state.offset();
     }
 
     fn draw_search(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
         let active = self.focus == Focus::Search;
-        let border = if active { ACCENT } else { Color::Gray };
+        let border = if active { self.theme.teal } else { self.theme.border_muted };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(border);
+            .border_style(border)
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary));
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -811,15 +1341,15 @@ impl App {
 
         let body = if self.query.is_empty() && !active {
             Line::from(vec![
-                Span::styled("❯ ", Style::new().fg(ACCENT)),
-                Span::styled(s.search_placeholder, Style::new().dark_gray()),
+                Span::styled(" ⌕ ", Style::new().fg(self.theme.teal).bold()),
+                Span::styled(s.search_placeholder, Style::new().fg(self.theme.text_muted)),
             ])
         } else {
             Line::from(vec![
-                Span::styled("❯ ", Style::new().fg(ACCENT)),
-                Span::raw(self.query.clone()),
+                Span::styled(" ⌕ ", Style::new().fg(self.theme.teal).bold()),
+                Span::styled(self.query.clone(), Style::new().fg(self.theme.text_primary)),
                 if active {
-                    Span::styled("▏", Style::new().fg(ACCENT))
+                    Span::styled("▏", Style::new().fg(self.theme.teal))
                 } else {
                     Span::raw("")
                 },
@@ -827,7 +1357,7 @@ impl App {
         };
         f.render_widget(Paragraph::new(body), left_r);
         f.render_widget(
-            Paragraph::new(Span::styled(hint, Style::new().fg(TEAL).bold())),
+            Paragraph::new(Span::styled(hint, Style::new().fg(self.theme.teal).bold())),
             right_r,
         );
     }
@@ -837,7 +1367,9 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(ACCENT);
+            .border_style(self.theme.accent)
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .title(Line::from(" COMMANDS ").fg(self.theme.accent).bold());
         hits.commands = block.inner(area);
 
         let cmds = self.matching_commands();
@@ -848,19 +1380,22 @@ impl App {
                 let tag_pad = 12usize.saturating_sub(display_width(&tag));
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        format!("{tag}{}", " ".repeat(tag_pad)),
+                        format!(" {tag}{}", " ".repeat(tag_pad)),
                         Style::new().fg(c.color).bold(),
                     ),
-                    Span::styled(format!("{:<12} ", c.name), Style::new().bold()),
-                    Span::styled((c.desc)(s), Style::new().dark_gray()),
+                    Span::styled(
+                        format!("{:<12} ", c.name),
+                        Style::new().fg(self.theme.text_primary).bold(),
+                    ),
+                    Span::styled((c.desc)(s), Style::new().fg(self.theme.text_muted)),
                 ]))
             })
             .collect();
         f.render_stateful_widget(
             List::new(items).block(block).highlight_style(
                 Style::new()
-                    .bg(ACCENT)
-                    .fg(Color::White)
+                    .bg(self.theme.bg_highlight)
+                    .fg(self.theme.text_primary)
                     .add_modifier(Modifier::BOLD),
             ),
             area,
@@ -879,20 +1414,26 @@ impl App {
         };
         let count = format!(" {} ", self.lib.visible.len());
         let border = if self.focus == Focus::Main {
-            Color::Gray
+            self.theme.border_muted
         } else {
-            Color::DarkGray
+            self.theme.border_dim
         };
         let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(border)
-            .title(Line::from(title).bold())
-            .title(Line::from(count).fg(TEAL).right_aligned());
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .title(Line::from(format!(" {title} ")).fg(self.theme.text_primary).bold())
+            .title(Line::from(count).fg(self.theme.teal).bold().right_aligned());
         if self.lib.view != View::Library {
-            block = block.title_bottom(Line::from(s.list_back_hint).dark_gray().right_aligned());
+            block = block.title_bottom(
+                Line::from(format!(" {} ", s.list_back_hint))
+                    .fg(self.theme.text_muted)
+                    .right_aligned(),
+            );
         }
-        hits.list = block.inner(area);
+        let inner = block.inner(area);
+        f.render_widget(block, area);
 
         if self.lib.visible.is_empty() {
             let msg = match self.lib.view {
@@ -902,58 +1443,113 @@ impl App {
                 _ => s.empty_search,
             };
             f.render_widget(
-                Paragraph::new(msg.dark_gray())
-                    .alignment(Alignment::Center)
-                    .block(block),
-                area,
+                Paragraph::new(Span::styled(msg, Style::new().fg(self.theme.text_muted)))
+                    .alignment(Alignment::Center),
+                inner,
             );
+            hits.list = inner;
             return;
         }
 
-        let inner_w = area.width.saturating_sub(2) as usize;
+        // Table header row (# | Title | Format)
+        let [hdr_r, list_r] = if inner.height >= 3 {
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner)
+        } else {
+            [Rect::default(), inner]
+        };
+        hits.list = list_r;
+
+        let inner_w = list_r.width as usize;
+        if hdr_r.height == 1 {
+            let hdr_pad = inner_w.saturating_sub(14);
+            let hdr = Line::from(vec![
+                Span::styled("  #   ", Style::new().fg(self.theme.text_muted)),
+                Span::styled("TITLE", Style::new().fg(self.theme.text_muted)),
+                Span::raw(" ".repeat(hdr_pad)),
+                Span::styled("FMT ", Style::new().fg(self.theme.text_muted)),
+            ]);
+            f.render_widget(Paragraph::new(hdr), hdr_r);
+        }
+
+        let selected_idx = self.lib.list_state.selected();
+        let spec = self.pb.spectrum();
+        let paused = self.pb.is_paused();
+        const MINI3: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let live_eq_icon: String = if paused {
+            "❚❚ ".into()
+        } else {
+            format!(
+                "{}{}{} ",
+                MINI3[(spec[1] * 7.0).round().clamp(0.0, 7.0) as usize],
+                MINI3[(spec[4] * 7.0).round().clamp(0.0, 7.0) as usize],
+                MINI3[(spec[7] * 7.0).round().clamp(0.0, 7.0) as usize],
+            )
+        };
         let items: Vec<ListItem> = self
             .lib
             .visible
             .iter()
-            .map(|&i| {
-                let s = &self.lib.songs[i];
+            .enumerate()
+            .map(|(row_idx, &i)| {
+                let song = &self.lib.songs[i];
                 let playing = self.pb.current() == Some(i);
-                let fav = self.lib.favorites.contains(&s.path);
-                let lead = match (playing, fav) {
-                    (true, _) => Span::styled("▶ ", Style::new().fg(ACCENT)),
-                    (false, true) => Span::styled("★ ", Style::new().fg(AMBER)),
-                    (false, false) => Span::raw("  "),
+                let fav = self.lib.favorites.contains(&song.path);
+                let is_sel = selected_idx == Some(row_idx);
+
+                let bar = if is_sel {
+                    Span::styled("▎", Style::new().fg(self.theme.accent).bold())
+                } else {
+                    Span::raw(" ")
                 };
-                let tag = format!(" {} ", s.ext);
-                let room = inner_w.saturating_sub(2 + tag.len() + 1);
-                let mut name: String = s.title.chars().take(room).collect();
-                if s.title.chars().count() > room && room > 1 {
+                let num = if playing {
+                    Span::styled(live_eq_icon.clone(), Style::new().fg(self.theme.emerald).bold())
+                } else {
+                    Span::styled(format!("{:>3} ", row_idx + 1), Style::new().fg(self.theme.text_muted))
+                };
+                let star = if fav {
+                    Span::styled("★ ", Style::new().fg(self.theme.amber))
+                } else {
+                    Span::raw("  ")
+                };
+                let tag = format!(" {} ", song.ext);
+                let tag_col = match song.ext.as_str() {
+                    "FLAC" => self.theme.teal,
+                    "WAV" => self.theme.emerald,
+                    _ => self.theme.accent,
+                };
+                let room = inner_w.saturating_sub(1 + 4 + 2 + tag.len() + 1);
+                let mut name: String = song.title.chars().take(room).collect();
+                if song.title.chars().count() > room && room > 1 {
                     name.pop();
                     name.push('…');
                 }
                 let pad = room.saturating_sub(name.chars().count());
-                let style = if playing {
-                    Style::new().fg(ACCENT).bold()
+                let title_style = if playing {
+                    Style::new().fg(self.theme.emerald).bold()
+                } else if is_sel {
+                    Style::new().fg(self.theme.text_primary).bold()
                 } else {
-                    Style::new()
+                    Style::new().fg(self.theme.text_primary)
                 };
                 ListItem::new(Line::from(vec![
-                    lead,
-                    Span::styled(name, style),
+                    bar,
+                    num,
+                    Span::styled(name, title_style),
                     Span::raw(" ".repeat(pad + 1)),
-                    Span::styled(tag, Style::new().fg(TEAL)),
+                    star,
+                    Span::styled(tag, Style::new().fg(tag_col).bold()),
                 ]))
             })
             .collect();
 
         f.render_stateful_widget(
-            List::new(items).block(block).highlight_style(
+            List::new(items).highlight_style(
                 Style::new()
-                    .bg(ACCENT)
-                    .fg(Color::White)
+                    .bg(self.theme.bg_highlight)
+                    .fg(self.theme.text_primary)
                     .add_modifier(Modifier::BOLD),
             ),
-            area,
+            list_r,
             &mut self.lib.list_state,
         );
         hits.list_offset = self.lib.list_state.offset();
@@ -964,9 +1560,14 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(ACCENT)
-            .title(Line::from(s.settings_title).fg(ACCENT).bold())
-            .title_bottom(Line::from(s.settings_hint).dark_gray().right_aligned());
+            .border_style(self.theme.accent)
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .title(Line::from(format!(" {} ", s.settings_title)).fg(self.theme.accent).bold())
+            .title_bottom(
+                Line::from(format!(" {} ", s.settings_hint))
+                    .fg(self.theme.text_muted)
+                    .right_aligned(),
+            );
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -979,18 +1580,18 @@ impl App {
 
         // Tabs
         let t0 = if self.settings.tab == 0 {
-            Span::styled(s.tab_playback, Style::new().fg(TEAL).bold().underlined())
+            Span::styled(s.tab_playback, Style::new().fg(self.theme.teal).bold().underlined())
         } else {
             Span::styled(s.tab_playback, Style::new().dark_gray())
         };
         let t1 = if self.settings.tab == 1 {
-            Span::styled(s.tab_library, Style::new().fg(TEAL).bold().underlined())
+            Span::styled(s.tab_library, Style::new().fg(self.theme.teal).bold().underlined())
         } else {
             Span::styled(s.tab_library, Style::new().dark_gray())
         };
         let t0_w = display_width(s.tab_playback) as u16;
         let t1_w = display_width(s.tab_library) as u16;
-        let back = Span::styled(s.btn_back, Style::new().fg(TEAL));
+        let back = Span::styled(s.btn_back, Style::new().fg(self.theme.teal));
         hits.buttons.push((
             Rect {
                 x: tabs_r.x + 1,
@@ -1040,6 +1641,7 @@ impl App {
                     format!("{}%", (self.pb.volume() * 100.0).round() as u32),
                 ),
                 (s.set_language, format!("‹ {} ›", self.lang.display_name())),
+                (s.set_theme, format!("‹ {} ›", self.theme_mode.key())),
                 (
                     s.set_equalizer,
                     self.eq_preset_name().unwrap_or(s.off).into(),
@@ -1093,19 +1695,19 @@ impl App {
                     Line::from(vec![
                         Span::styled(
                             format!(" {k}"),
-                            Style::new().bg(ACCENT).fg(Color::White).bold(),
+                            Style::new().bg(self.theme.accent).fg(Color::White).bold(),
                         ),
-                        Span::styled(" ".repeat(pad), Style::new().bg(ACCENT)),
+                        Span::styled(" ".repeat(pad), Style::new().bg(self.theme.accent)),
                         Span::styled(
                             format!("{val} "),
-                            Style::new().bg(ACCENT).fg(Color::White).bold(),
+                            Style::new().bg(self.theme.accent).fg(Color::White).bold(),
                         ),
                     ])
                 } else {
                     Line::from(vec![
                         Span::raw(format!(" {k}")),
                         Span::raw(" ".repeat(pad)),
-                        Span::styled(format!("{val} "), Style::new().fg(TEAL).bold()),
+                        Span::styled(format!("{val} "), Style::new().fg(self.theme.teal).bold()),
                     ])
                 }
             })
@@ -1117,141 +1719,225 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Color::Gray);
+            .border_style(self.theme.border_muted)
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary));
         let inner = block.inner(area);
         f.render_widget(block, area);
-        if inner.height == 0 {
+        if inner.height < 2 || inner.width < 20 {
             return;
         }
 
         if let Some(msg) = &self.message {
             let text = msg.text(self.lang.strings());
-            let width = inner.width as usize;
-            let text: String = if text.chars().count() > width {
-                text.chars()
-                    .take(width.saturating_sub(1))
-                    .chain(std::iter::once('…'))
-                    .collect()
-            } else {
-                text
-            };
             f.render_widget(Paragraph::new(text.red()), inner);
             return;
         }
-        let Some(i) = self.pb.current() else { return };
 
-        let [top, bar] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
-        let playing = !self.pb.is_paused();
-        let fav = self.lib.favorites.contains(&self.lib.songs[i].path);
+        let [left_c, center_c, right_c] = Layout::horizontal([
+            Constraint::Percentage(28),
+            Constraint::Percentage(46),
+            Constraint::Percentage(26),
+        ])
+        .areas(inner);
 
-        // Right-side compact clickable transport icons + volume.
-        let controls: [(&str, Click, Color); 4] = [
-            ("|◀", Click::Prev, TEAL),
-            (if playing { "⏸" } else { "▶" }, Click::PlayPause, ACCENT),
-            ("▶|", Click::Next, TEAL),
+        // ── Left: Track info ──
+        if let Some(i) = self.pb.current() {
+            let song = &self.lib.songs[i];
+            let playing = !self.pb.is_paused();
+            let max_t = left_c.width.saturating_sub(4) as usize;
+            let mut title: String = song.title.chars().take(max_t).collect();
+            if song.title.chars().count() > max_t && max_t > 2 {
+                title.pop();
+                title.push('…');
+            }
+            let info = vec![
+                Line::from(vec![
+                    Span::styled(
+                        if playing { " ♪ " } else { " ❚❚ " },
+                        Style::new().fg(if playing { self.theme.emerald } else { self.theme.amber }).bold(),
+                    ),
+                    Span::styled(title, Style::new().fg(self.theme.text_primary).bold()),
+                ]),
+                Line::from(vec![
+                    Span::styled(format!("   {} ", song.ext), Style::new().fg(self.theme.teal)),
+                    Span::styled(
+                        if playing { "• Playing" } else { "• Paused" },
+                        Style::new().fg(self.theme.text_muted),
+                    ),
+                ]),
+            ];
+            f.render_widget(Paragraph::new(info), left_c);
+        } else {
+            let idle = vec![
+                Line::from(Span::styled(" ♪ MusicBox", Style::new().fg(self.theme.text_muted).bold())),
+                Line::from(Span::styled("   Ready", Style::new().fg(self.theme.border_muted))),
+            ];
+            f.render_widget(Paragraph::new(idle), left_c);
+        }
+
+        // ── Center: Transport controls + sleek thin scrubber ──
+        let [ctrl_r, scrub_r] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(center_c);
+        let playing = self.pb.current().is_some() && !self.pb.is_paused();
+        let fav = self
+            .pb
+            .current()
+            .is_some_and(|i| self.lib.favorites.contains(&self.lib.songs[i].path));
+        let shuf_col = if self.pb.shuffle { self.theme.teal } else { self.theme.text_muted };
+        let rep_col = match self.pb.repeat {
+            playback::Repeat::Off => self.theme.text_muted,
+            _ => self.theme.teal,
+        };
+        let rep_lbl = match self.pb.repeat {
+            playback::Repeat::One => "↻1",
+            _ => "↻ ",
+        };
+
+        let controls: [(&str, Click, Color, u16); 6] = [
+            ("⇄", Click::ToggleShuffle, shuf_col, 1),
+            ("|◀", Click::Prev, self.theme.text_primary, 2),
+            (
+                if playing { " ❚❚ " } else { " ▶  " },
+                Click::PlayPause,
+                if playing { self.theme.emerald } else { self.theme.teal },
+                4,
+            ),
+            ("▶|", Click::Next, self.theme.text_primary, 2),
+            (rep_lbl.trim_end(), Click::CycleRepeat, rep_col, rep_lbl.trim_end().chars().count() as u16),
             (
                 if fav { "★" } else { "☆" },
                 Click::StarCurrent,
-                if fav { AMBER } else { Color::Gray },
+                if fav { self.theme.amber } else { self.theme.text_muted },
+                1,
             ),
         ];
-        let vol_str = format!("  {:>3}%", (self.pb.volume() * 100.0).round() as u32);
-        let ctrl_w: u16 = 12 + vol_str.len() as u16;
-        let title_w = top.width.saturating_sub(ctrl_w + 1) as usize;
-        let mut title: String = self.lib.songs[i]
-            .title
-            .chars()
-            .take(title_w.saturating_sub(2))
-            .collect();
-        if self.lib.songs[i].title.chars().count() > title_w.saturating_sub(2) && title_w > 3 {
-            title.pop();
-            title.push('…');
-        }
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(if playing { "▶ " } else { "⏸ " }, Style::new().fg(ACCENT)),
-                Span::styled(title, Style::new().bold()),
-            ])),
-            Rect {
-                width: title_w as u16,
-                ..top
-            },
-        );
-        // The leading play/pause glyph is part of the transport controls too.
-        hits.buttons.push((
-            Rect {
-                x: top.x,
-                y: top.y,
-                width: 2.min(title_w as u16),
-                height: 1,
-            },
-            Click::PlayPause,
-        ));
-
-        let mut x = top.x + top.width.saturating_sub(ctrl_w);
-        let mut spans = vec![];
-        for (lbl, click, col) in controls {
+        let total_ctrl_w: u16 = controls.iter().map(|(_, _, _, w)| w + 2).sum::<u16>().saturating_sub(2);
+        let mut cx = ctrl_r.x + ctrl_r.width.saturating_sub(total_ctrl_w) / 2;
+        let mut ctrl_spans = vec![];
+        for (idx, (lbl, click, col, w)) in controls.into_iter().enumerate() {
             hits.buttons.push((
                 Rect {
-                    x,
-                    y: top.y,
-                    width: 2,
+                    x: cx,
+                    y: ctrl_r.y,
+                    width: w,
                     height: 1,
                 },
                 click,
             ));
-            spans.push(Span::styled(lbl, Style::new().fg(col).bold()));
-            spans.push(Span::raw(" "));
-            x += 3;
+            let st = if idx == 2 {
+                Style::new().bg(col).fg(self.theme.bg_base).bold()
+            } else {
+                Style::new().fg(col).bold()
+            };
+            ctrl_spans.push(Span::styled(lbl, st));
+            if idx + 1 < 6 {
+                ctrl_spans.push(Span::raw("  "));
+            }
+            cx += w + 2;
         }
-        spans.push(Span::styled(vol_str, Style::new().fg(TEAL)));
+        let ctrl_start = ctrl_r.x + ctrl_r.width.saturating_sub(total_ctrl_w) / 2;
         f.render_widget(
-            Paragraph::new(Line::from(spans)),
+            Paragraph::new(Line::from(ctrl_spans)),
             Rect {
-                x: top.x + top.width.saturating_sub(ctrl_w),
-                width: ctrl_w,
-                ..top
+                x: ctrl_start,
+                width: ctrl_r.width.saturating_sub(ctrl_start - ctrl_r.x),
+                ..ctrl_r
             },
         );
 
+        // Thin modern line scrubber with pixel-centered box-drawing thumb: 0:19 ━━━━━━╋────────── 2:45
         let pos = self.pb.position();
+        let pos_s = fmt_time(pos);
+        let tot_s = self
+            .pb
+            .total()
+            .map(fmt_time)
+            .unwrap_or_else(|| "--:--".into());
         let ratio = self
             .pb
             .total()
             .filter(|t| !t.is_zero())
             .map(|t| (pos.as_secs_f64() / t.as_secs_f64()).clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let mut label = match self.pb.total() {
-            Some(t) => format!("{} / {}", fmt_time(pos), fmt_time(t)),
-            None => fmt_time(pos),
+        let bar_w = scrub_r
+            .width
+            .saturating_sub((pos_s.len() + tot_s.len() + 2) as u16) as usize;
+        let bar_x = scrub_r.x + pos_s.len() as u16 + 1;
+        hits.gauge = Rect {
+            x: bar_x,
+            y: scrub_r.y,
+            width: bar_w as u16,
+            height: 1,
         };
-        if let Some(name) = self.eq_preset_name() {
-            if self.eq_limiter {
-                label = format!("{label}  EQ {name} [LMT]");
-            } else {
-                label = format!("{label}  EQ {name}");
-            }
-        }
-        hits.gauge = bar;
+        let filled = ((ratio * bar_w.saturating_sub(1) as f64).round() as usize).min(bar_w.saturating_sub(1));
+        let remain = bar_w.saturating_sub(filled + 1);
+        let scrub_line = if bar_w >= 3 {
+            Line::from(vec![
+                Span::styled(format!("{pos_s} "), Style::new().fg(self.theme.text_muted)),
+                Span::styled("━".repeat(filled), Style::new().fg(self.theme.teal)),
+                Span::styled("╋", Style::new().fg(self.theme.text_primary).bold()),
+                Span::styled("─".repeat(remain), Style::new().fg(self.theme.border_muted)),
+                Span::styled(format!(" {tot_s}"), Style::new().fg(self.theme.text_muted)),
+            ])
+        } else {
+            Line::from(Span::styled(
+                format!("{pos_s} / {tot_s}"),
+                Style::new().fg(self.theme.text_muted),
+            ))
+        };
+        f.render_widget(Paragraph::new(scrub_line), scrub_r);
+
+        // ── Right: Clean Volume slider only (EQ lives in right panel) ──
+        let [_, vol_row] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(right_c);
+        let vol_pct = (self.pb.volume() * 100.0).round() as u32;
+        let vbar_w = vol_row.width.saturating_sub(11).min(12) as usize;
+        let vfilled = ((self.pb.volume() as f64 * vbar_w as f64).round() as usize).min(vbar_w);
+        let vremain = vbar_w.saturating_sub(vfilled);
+        let vol_txt = format!(" {:>3}%", vol_pct);
+        let total_vw = (4 + vbar_w + vol_txt.len()) as u16;
+        let vx = vol_row.x + vol_row.width.saturating_sub(total_vw);
+        hits.buttons.push((
+            Rect {
+                x: vx,
+                y: vol_row.y,
+                width: 2,
+                height: 1,
+            },
+            Click::VolDown,
+        ));
+        hits.buttons.push((
+            Rect {
+                x: vx + 2 + vbar_w as u16,
+                y: vol_row.y,
+                width: 2,
+                height: 1,
+            },
+            Click::VolUp,
+        ));
+        let vol_line = Line::from(vec![
+            Span::styled("- ", Style::new().fg(self.theme.text_muted).bold()),
+            Span::styled("━".repeat(vfilled), Style::new().fg(self.theme.teal)),
+            Span::styled("─".repeat(vremain), Style::new().fg(self.theme.border_muted)),
+            Span::styled(" +", Style::new().fg(self.theme.text_muted).bold()),
+            Span::styled(vol_txt, Style::new().fg(self.theme.text_primary)),
+        ]);
         f.render_widget(
-            Gauge::default()
-                .gauge_style(Style::new().fg(ACCENT))
-                .use_unicode(true)
-                .ratio(ratio)
-                .label(label),
-            bar,
+            Paragraph::new(vol_line),
+            Rect {
+                x: vx,
+                width: vol_row.width.saturating_sub(vx - vol_row.x),
+                ..vol_row
+            },
         );
     }
 
     fn draw_footer(&mut self, f: &mut Frame, hits: &mut HitMap, area: Rect) {
         let s = self.lang.strings();
-        let eq_state = self.eq_preset_name().unwrap_or(s.off);
-        let eq_desc = format!("{}: {eq_state}", s.foot_equalizer);
         let items: [(&str, &str, Click); 5] = [
             ("/", s.foot_commands, Click::OpenCommands),
             ("f", s.foot_favorite, Click::FavoriteKey),
-            ("e", &eq_desc, Click::CycleEqualizer),
+            ("e", s.foot_equalizer, Click::CycleEqualizer),
             ("?", s.foot_help, Click::HelpKey),
             ("q", s.foot_quit, Click::QuitKey),
         ];
@@ -1273,7 +1959,7 @@ impl App {
                 click,
             ));
             spans.push(Span::styled("[", Style::new().dark_gray()));
-            spans.push(Span::styled(k, Style::new().fg(AMBER).bold()));
+            spans.push(Span::styled(k, Style::new().fg(self.theme.amber).bold()));
             spans.push(Span::styled("] ", Style::new().dark_gray()));
             spans.push(Span::raw(d));
             spans.push(Span::raw("   "));
@@ -1300,7 +1986,7 @@ impl App {
                 Line::from(vec![
                     Span::styled(
                         format!("{k}{}", " ".repeat(pad)),
-                        Style::new().fg(TEAL).bold(),
+                        Style::new().fg(self.theme.teal).bold(),
                     ),
                     Span::raw(*d),
                 ])
@@ -1316,13 +2002,16 @@ impl App {
         };
         f.render_widget(Clear, r);
         f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(ACCENT)
-                    .title(Line::from(s.help_title).bold()),
-            ),
+            Paragraph::new(lines)
+                .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(self.theme.accent)
+                        .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+                        .title(Line::from(s.help_title).fg(self.theme.teal).bold()),
+                ),
             r,
         );
     }
@@ -1344,9 +2033,10 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(ACCENT)
-            .title(Line::from(s.picker_title).bold())
-            .title_bottom(Line::from(s.picker_hint).dark_gray());
+            .border_style(self.theme.accent)
+            .style(Style::new().bg(self.theme.bg_surface).fg(self.theme.text_primary))
+            .title(Line::from(s.picker_title).fg(self.theme.teal).bold())
+            .title_bottom(Line::from(s.picker_hint).fg(self.theme.text_muted));
         let inner = block.inner(r);
         f.render_widget(block, r);
         let [head, list, button] = Layout::vertical([
@@ -1359,9 +2049,9 @@ impl App {
         f.render_widget(
             Paragraph::new(vec![
                 Line::from(p.cwd.to_string_lossy().to_string())
-                    .fg(ACCENT)
+                    .fg(self.theme.accent)
                     .bold(),
-                Line::from(format!("{} {}", p.audio_count, s.picker_audio_suffix)).fg(TEAL),
+                Line::from(format!("{} {}", p.audio_count, s.picker_audio_suffix)).fg(self.theme.teal),
             ]),
             head,
         );
@@ -1376,7 +2066,7 @@ impl App {
                     ListItem::new(Line::from(s.picker_parent).dark_gray())
                 } else {
                     ListItem::new(Line::from(vec![
-                        Span::styled("▸ ", Style::new().fg(ACCENT)),
+                        Span::styled("▸ ", Style::new().fg(self.theme.accent)),
                         Span::raw(format!("{name}/")),
                     ]))
                 }
@@ -1385,7 +2075,7 @@ impl App {
         f.render_stateful_widget(
             List::new(items).highlight_style(
                 Style::new()
-                    .bg(ACCENT)
+                    .bg(self.theme.accent)
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             ),
@@ -1402,7 +2092,7 @@ impl App {
             ..button
         };
         f.render_widget(
-            Paragraph::new(Span::styled(label, Style::new().fg(ACCENT).bold())),
+            Paragraph::new(Span::styled(label, Style::new().fg(self.theme.accent).bold())),
             hits.picker_select,
         );
     }
@@ -1420,7 +2110,7 @@ fn fmt_time(d: Duration) -> String {
 fn run_app(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     while !app.quit {
         terminal.draw(|f| app.draw(f))?;
-        if event::poll(Duration::from_millis(200))? {
+        if event::poll(Duration::from_millis(50))? {
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => app.on_key(k.code, k.modifiers),
                 Event::Mouse(m) => app.on_mouse(m),
@@ -1447,14 +2137,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let backend = RodioAdapter::open(cfg.volume)?;
     let loaded_preset = match cli.eq_preset {
         Some(path) => {
-            let preset = eq::load_pap1_file(&path)
+            let presets = eq::load_presets_from_path(&path)
                 .map_err(|e| format!("Failed to load EQ preset {}: {e}", path.display()))?;
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Custom")
-                .to_string();
-            Some((name, preset))
+            let first = presets
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("No EQ presets found in {}", path.display()))?;
+            Some((first.name, first.preset))
         }
         None => None,
     };

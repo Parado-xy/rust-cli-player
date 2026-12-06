@@ -1,3 +1,49 @@
-/target
-outlook.md
-./outlook.md
+# Rust / Cargo build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Compiled binaries & shared libraries
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Reverse-engineering / local binary artifacts
+*.apk
+*.dex
+
+# Generated knowledge graph
+/graphify-out/
+
+# Local notes
+/outlook.md
+
+# Python tooling (if used locally)
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Logs, profiling and coverage output
+*.log
+*.profraw
+*.profdata
+perf.data*
+flamegraph.svg
+/coverage/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini

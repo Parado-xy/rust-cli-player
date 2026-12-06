@@ -1,6 +1,6 @@
 # MusicBox (`rust-cli-player`)
 
-Terminal music player in Rust with a Poweramp-derived equalizer.
+Terminal music player in Rust with a multi-band graphic & parametric equalizer.
 
 ## Context pointers
 

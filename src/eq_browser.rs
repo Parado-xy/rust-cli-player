@@ -1,7 +1,5 @@
 //! Searchable equalizer preset browser across built-in, JSON/file, and SQLite catalogs.
 
-#[cfg(has_embedded_community_presets)]
-use crate::eq::parse_json_presets;
 use crate::eq::{
     count_sqlite_presets, load_presets_from_path, search_sqlite_presets, DecodedPreset,
     NamedPreset, PRESETS,
@@ -15,12 +13,6 @@ const SQLITE_RESULT_LIMIT: usize = 80;
 const EMBEDDED_AUTO_EQ_DB: &[u8] = include_bytes!("../assets/eq-presets/auto_eq.db");
 #[cfg(has_embedded_auto_eq_db)]
 const EMBEDDED_AUTO_EQ_HASH: &str = env!("EMBEDDED_AUTO_EQ_HASH");
-
-#[cfg(has_embedded_community_presets)]
-const EMBEDDED_COMMUNITY_PRESETS: [(&str, &str); 1] = [(
-    "PA-CEQ-3.01.json",
-    include_str!("../docs/EQ-presets/community/PA-CEQ-3.01.json"),
-)];
 
 pub struct EqPresetBrowser {
     pub query: String,
@@ -38,8 +30,6 @@ impl EqPresetBrowser {
         if let Some(cfg_dir) = dirs_presets_path() {
             preset_dirs.push(cfg_dir);
         }
-        preset_dirs.push(PathBuf::from("docs/EQ-presets/community"));
-        preset_dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/community"));
 
         let mut db_overrides = vec![
             PathBuf::from("assets/eq-presets/auto_eq.db"),
@@ -98,15 +88,6 @@ impl EqPresetBrowser {
                             push_unique_preset(&mut static_presets, item);
                         }
                     }
-                }
-            }
-        }
-
-        #[cfg(has_embedded_community_presets)]
-        for (source, json) in EMBEDDED_COMMUNITY_PRESETS {
-            if let Ok(loaded) = parse_json_presets(json, source) {
-                for item in loaded {
-                    push_unique_preset(&mut static_presets, item);
                 }
             }
         }
@@ -302,17 +283,6 @@ mod tests {
         let mut browser =
             EqPresetBrowser::discover_with(&[], &[], false, std::slice::from_ref(&cache_target));
         assert!(browser.static_presets.len() >= PRESETS.len());
-        #[cfg(has_embedded_community_presets)]
-        {
-            assert!(browser
-                .static_presets
-                .iter()
-                .any(|p| p.name == "PA-CEQ 3.0"));
-            assert!(browser
-                .static_presets
-                .iter()
-                .any(|p| p.name == "PA-CEQ 3 Parametric"));
-        }
         #[cfg(has_embedded_auto_eq_db)]
         {
             assert_eq!(browser.sqlite_db.as_ref(), Some(&cache_target));

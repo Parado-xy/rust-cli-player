@@ -5,7 +5,6 @@ use std::{
 };
 
 const AUTO_EQ_DB: &str = "assets/eq-presets/auto_eq.db";
-const COMMUNITY_PRESETS: [&str; 1] = ["docs/EQ-presets/community/PA-CEQ-3.01.json"];
 
 fn fnv1a_file(path: &Path) -> std::io::Result<u64> {
     let mut reader = BufReader::new(File::open(path)?);
@@ -26,7 +25,6 @@ fn fnv1a_file(path: &Path) -> std::io::Result<u64> {
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_embedded_auto_eq_db)");
-    println!("cargo::rustc-check-cfg=cfg(has_embedded_community_presets)");
 
     println!("cargo::rerun-if-changed={AUTO_EQ_DB}");
     let db_path = Path::new(AUTO_EQ_DB);
@@ -35,16 +33,5 @@ fn main() {
             println!("cargo::rustc-cfg=has_embedded_auto_eq_db");
             println!("cargo::rustc-env=EMBEDDED_AUTO_EQ_HASH={hash:016x}");
         }
-    }
-
-    let mut all_community_present = true;
-    for rel in COMMUNITY_PRESETS {
-        println!("cargo::rerun-if-changed={rel}");
-        if !Path::new(rel).is_file() {
-            all_community_present = false;
-        }
-    }
-    if all_community_present {
-        println!("cargo::rustc-cfg=has_embedded_community_presets");
     }
 }

@@ -15,6 +15,7 @@ use ratatui::{
 };
 mod audio;
 mod config;
+mod debug_log;
 pub mod eq;
 mod eq_browser;
 mod hitmap;
@@ -291,10 +292,18 @@ impl App {
             .restore_paused(id, position, &|i| self.lib.path_of(i))
         {
             Step::Played(_) => {
+                debug_log::log(&format!(
+                    "restore id={id} track={} pos_ms={}",
+                    self.lib.path_of(id).display(),
+                    position.as_millis()
+                ));
                 self.message = None;
                 self.save_config();
             }
-            Step::Failed(_, e) => self.message = Some(Notice::Play(e)),
+            Step::Failed(_, e) => {
+                debug_log::log(&format!("restore_failed id={id} err={e}"));
+                self.message = Some(Notice::Play(e));
+            }
             Step::Restarted | Step::Stopped | Step::Idle => {}
         }
     }
@@ -375,16 +384,25 @@ impl App {
     fn apply_step(&mut self, step: Step) {
         match step {
             Step::Played(id) => {
+                debug_log::log(&format!(
+                    "step=played id={id} track={} shuffle={} repeat={} shuffle_remaining={}",
+                    self.lib.path_of(id).display(),
+                    self.pb.shuffle,
+                    self.pb.repeat.key(),
+                    self.pb.shuffle_remaining()
+                ));
                 self.message = None;
                 self.lib.select_track(id);
                 self.lib.record_played(id);
                 self.save_config();
             }
             Step::Failed(id, e) => {
+                debug_log::log(&format!("step=failed id={id} err={e}"));
                 self.lib.select_track(id);
                 self.message = Some(Notice::Play(e));
             }
-            Step::Restarted | Step::Stopped | Step::Idle => {}
+            Step::Stopped => debug_log::log("step=stopped"),
+            Step::Restarted | Step::Idle => {}
         }
     }
 
@@ -425,6 +443,16 @@ impl App {
     fn toggle_favorite(&mut self, song_idx: Option<usize>) {
         let Some(idx) = song_idx else { return };
         self.lib.toggle_favorite(idx, &self.query);
+        self.save_config();
+    }
+
+    fn toggle_shuffle(&mut self) {
+        self.pb.shuffle = !self.pb.shuffle;
+        debug_log::log(&format!(
+            "shuffle={} shuffle_remaining={}",
+            self.pb.shuffle,
+            self.pb.shuffle_remaining()
+        ));
         self.save_config();
     }
 
@@ -587,7 +615,7 @@ impl App {
         };
         match action {
             SettingAction::CycleRepeat => self.pb.repeat = self.pb.repeat.next(),
-            SettingAction::ToggleShuffle => self.pb.shuffle = !self.pb.shuffle,
+            SettingAction::ToggleShuffle => return self.toggle_shuffle(),
             SettingAction::Volume(d) => return self.change_volume(d),
             SettingAction::Language(d) => {
                 self.lang = if d < 0 {
@@ -632,10 +660,7 @@ impl App {
             Click::CycleEqualizer => self.cycle_equalizer(),
             Click::OpenEqPresets => self.open_eq_browser(),
             Click::ToggleLimiter => self.toggle_eq_limiter(),
-            Click::ToggleShuffle => {
-                self.pb.shuffle = !self.pb.shuffle;
-                self.save_config();
-            }
+            Click::ToggleShuffle => self.toggle_shuffle(),
             Click::CycleRepeat => {
                 self.pb.repeat = self.pb.repeat.next();
                 self.save_config();
@@ -1037,10 +1062,7 @@ impl App {
             KeyCode::Char('2') => self.do_click(Click::NavFavorites),
             KeyCode::Char('3') => self.do_click(Click::NavHistory),
             KeyCode::Char('4') => self.do_click(Click::NavSettings),
-            KeyCode::Char('z') => {
-                self.pb.shuffle = !self.pb.shuffle;
-                self.save_config();
-            }
+            KeyCode::Char('z') => self.toggle_shuffle(),
             KeyCode::Down | KeyCode::Char('j') => self.lib.move_selection(1),
             KeyCode::Up | KeyCode::Char('k') => self.lib.move_selection(-1),
             KeyCode::PageDown => self.lib.move_selection(10),
@@ -1597,6 +1619,35 @@ mod tests {
         let cleared = Config::parse(&restarted.store.load().serialize());
         assert_eq!(cleared.eq_preset, None);
         assert_eq!(cleared.eq_preset_data, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shuffle_through_ui_covers_all_tracks_without_repeats() {
+        let dir = std::env::temp_dir().join(format!("musicbox-shuffle-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.mp3", "b.mp3", "c.mp3", "d.mp3", "e.mp3", "f.mp3"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let mut app = App::new(
+            Some(dir.clone()),
+            Config::default(),
+            Box::new(FakeAudio::default()),
+            Box::new(MemoryConfigStore::new(Config::default())),
+        );
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE);
+        app.on_key(KeyCode::Char('z'), KeyModifiers::NONE);
+        assert!(app.pb.shuffle);
+
+        let mut seen = vec![app.pb.current().unwrap()];
+        for _ in 0..5 {
+            app.next(true);
+            seen.push(app.pb.current().unwrap());
+        }
+        let unique: std::collections::HashSet<usize> = seen.iter().copied().collect();
+        assert_eq!(unique.len(), 6, "every track must play once: {seen:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

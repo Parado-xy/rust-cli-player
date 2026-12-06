@@ -5,7 +5,7 @@
 //! a way to turn an id into a path, so this module owns no library state.
 
 use crate::audio::AudioBackend;
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 const RESTART_AFTER: Duration = Duration::from_secs(3);
 
@@ -54,6 +54,8 @@ pub struct Playback {
     current: Option<usize>,
     total: Option<Duration>,
     skip_back: Vec<usize>,
+    shuffle_queue: Vec<usize>,
+    shuffle_seen: HashSet<usize>,
     volume: f32,
     pub repeat: Repeat,
     pub shuffle: bool,
@@ -74,6 +76,8 @@ impl Playback {
             current: None,
             total: None,
             skip_back: vec![],
+            shuffle_queue: vec![],
+            shuffle_seen: HashSet::new(),
             volume,
             repeat,
             shuffle,
@@ -100,6 +104,9 @@ impl Playback {
     }
     pub fn spectrum(&self) -> [f32; 10] {
         self.backend.spectrum()
+    }
+    pub fn shuffle_remaining(&self) -> usize {
+        self.shuffle_queue.len()
     }
 
     // ───── commands ─────
@@ -132,18 +139,61 @@ impl Playback {
                 return self.start(visible[p], path_of);
             }
         }
-        let target = if self.shuffle && len > 1 {
-            let mut t = self.rand(len);
-            while Some(t) == pos {
-                t = self.rand(len);
+        if self.shuffle && len > 1 {
+            if let Some(c) = self.current {
+                self.shuffle_seen.insert(c);
             }
-            Some(t)
-        } else {
-            match pos {
-                Some(p) if p + 1 < len => Some(p + 1),
-                Some(_) if auto && self.repeat == Repeat::Off => None,
-                _ => Some(0),
+            let unseen: Vec<usize> = visible
+                .iter()
+                .copied()
+                .filter(|id| !self.shuffle_seen.contains(id))
+                .collect();
+            let unseen_set: HashSet<usize> = unseen.iter().copied().collect();
+            self.shuffle_queue.retain(|id| unseen_set.contains(id));
+
+            let mut queued_set: HashSet<usize> = self.shuffle_queue.iter().copied().collect();
+            let mut added = false;
+            for id in unseen {
+                if queued_set.insert(id) {
+                    self.shuffle_queue.push(id);
+                    added = true;
+                }
             }
+            if added {
+                let mut q = std::mem::take(&mut self.shuffle_queue);
+                self.shuffle_vec(&mut q);
+                self.shuffle_queue = q;
+            }
+
+            if self.shuffle_queue.is_empty() {
+                if auto && self.repeat == Repeat::Off {
+                    self.stop();
+                    return Step::Stopped;
+                }
+                self.shuffle_seen.retain(|id| !visible.contains(id));
+                if let Some(c) = self.current {
+                    self.shuffle_seen.insert(c);
+                }
+                let mut q: Vec<usize> = visible
+                    .iter()
+                    .copied()
+                    .filter(|&id| Some(id) != self.current)
+                    .collect();
+                self.shuffle_vec(&mut q);
+                self.shuffle_queue = q;
+            }
+
+            let next_id = self
+                .shuffle_queue
+                .pop()
+                .expect("shuffle queue is non-empty when visible has > 1 tracks");
+            return self.start(next_id, path_of);
+        }
+
+        let target = match pos {
+            Some(p) if p + 1 < len => Some(p + 1),
+            Some(_) if auto && self.repeat == Repeat::Off => None,
+            _ => Some(0),
         };
         match target {
             Some(t) => self.start(visible[t], path_of),
@@ -259,6 +309,8 @@ impl Playback {
     /// Forget the skip-back stack (a new library was loaded).
     pub fn clear_skip_back(&mut self) {
         self.skip_back.clear();
+        self.shuffle_queue.clear();
+        self.shuffle_seen.clear();
     }
 
     // ───── internals ─────
@@ -268,9 +320,14 @@ impl Playback {
             Ok(total) => {
                 self.current = Some(id);
                 self.total = total;
+                self.shuffle_seen.insert(id);
+                self.shuffle_queue.retain(|&x| x != id);
                 Step::Played(id)
             }
-            Err(e) => Step::Failed(id, e),
+            Err(e) => {
+                self.shuffle_queue.retain(|&x| x != id);
+                Step::Failed(id, e)
+            }
         }
     }
 
@@ -279,7 +336,15 @@ impl Playback {
         self.finish_load(id, res)
     }
 
+    fn shuffle_vec(&mut self, items: &mut [usize]) {
+        for i in (1..items.len()).rev() {
+            let j = self.rand(i + 1);
+            items.swap(i, j);
+        }
+    }
+
     fn rand(&mut self, n: usize) -> usize {
+        assert!(n > 0, "rand bound must be positive");
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
@@ -344,6 +409,132 @@ mod tests {
             };
             assert_ne!(Some(id), before);
         }
+    }
+
+    #[test]
+    fn shuffle_plays_entire_list_once_before_repeating() {
+        let visible: Vec<usize> = (0..12).collect();
+        let mut p = pb(Repeat::All, true);
+        assert_eq!(p.start(5, &path_of), Step::Played(5));
+
+        let mut cycle1 = Vec::new();
+        for _ in 0..11 {
+            let Step::Played(id) = p.next(true, &visible, &path_of) else {
+                panic!("expected track to play");
+            };
+            cycle1.push(id);
+        }
+        assert_eq!(p.shuffle_remaining(), 0);
+        let cycle1_unique: HashSet<usize> = cycle1.iter().copied().collect();
+        assert_eq!(cycle1_unique.len(), 11);
+        assert!(!cycle1_unique.contains(&5));
+        let mut full_cycle1 = cycle1_unique.clone();
+        full_cycle1.insert(5);
+        assert_eq!(full_cycle1, visible.iter().copied().collect());
+
+        let last_of_cycle_1 = *cycle1.last().unwrap();
+        let mut cycle2 = Vec::new();
+        for _ in 0..11 {
+            let Step::Played(id) = p.next(true, &visible, &path_of) else {
+                panic!("expected track to play in second cycle");
+            };
+            cycle2.push(id);
+        }
+        let first_of_cycle_2 = cycle2[0];
+        assert_ne!(last_of_cycle_1, first_of_cycle_2);
+        let cycle2_unique: HashSet<usize> = cycle2.iter().copied().collect();
+        assert_eq!(cycle2_unique.len(), 11);
+        assert!(!cycle2_unique.contains(&last_of_cycle_1));
+        let mut full_cycle2 = cycle2_unique;
+        full_cycle2.insert(last_of_cycle_1);
+        assert_eq!(full_cycle2, visible.iter().copied().collect());
+    }
+
+    #[test]
+    fn shuffle_stops_after_one_full_cycle_with_repeat_off() {
+        let visible: Vec<usize> = (0..5).collect();
+        let mut p = pb(Repeat::Off, true);
+        assert_eq!(p.start(2, &path_of), Step::Played(2));
+
+        let mut played: HashSet<usize> = HashSet::from([2]);
+        for _ in 0..4 {
+            let Step::Played(id) = p.next(true, &visible, &path_of) else {
+                panic!("expected track to play");
+            };
+            assert!(played.insert(id), "duplicate track {id} in cycle");
+        }
+        assert_eq!(played, visible.iter().copied().collect());
+        assert_eq!(p.next(true, &visible, &path_of), Step::Stopped);
+        assert_eq!(p.current(), None);
+
+        // Manual next after stopping starts a new cycle.
+        assert!(matches!(p.next(false, &visible, &path_of), Step::Played(_)));
+    }
+
+    #[test]
+    fn shuffle_adapts_when_visible_list_changes() {
+        let full: Vec<usize> = (0..6).collect();
+        let mut p = pb(Repeat::All, true);
+        assert_eq!(p.start(0, &path_of), Step::Played(0));
+
+        let Step::Played(first) = p.next(true, &full, &path_of) else {
+            panic!("expected first shuffled track");
+        };
+        assert_ne!(first, 0);
+
+        let mut seen = HashSet::from([0, first]);
+
+        // Narrow visible to a subset; tracks outside it must not play, and seen tracks must not repeat.
+        let filtered: Vec<usize> = vec![0, 1, 2, 3];
+        let remaining_in_filtered = filtered.iter().filter(|id| !seen.contains(id)).count();
+        for _ in 0..remaining_in_filtered {
+            let Step::Played(id) = p.next(true, &filtered, &path_of) else {
+                panic!("expected filtered track to play");
+            };
+            assert!(filtered.contains(&id), "played hidden track {id}");
+            assert!(seen.insert(id), "replayed track {id} before cycle finished");
+        }
+        assert_eq!(p.shuffle_remaining(), 0);
+
+        // Expand visible back to full; only the remaining unseen tracks should play to finish the cycle.
+        let remaining_in_full = full.len() - seen.len();
+        for _ in 0..remaining_in_full {
+            let Step::Played(id) = p.next(true, &full, &path_of) else {
+                panic!("expected remaining track to play");
+            };
+            assert!(
+                seen.insert(id),
+                "replayed track {id} after expanding visible"
+            );
+        }
+        assert_eq!(seen, full.iter().copied().collect());
+    }
+
+    #[test]
+    fn shuffle_manual_start_removes_track_from_pending_cycle() {
+        let visible: Vec<usize> = (0..6).collect();
+        let mut p = pb(Repeat::All, true);
+        assert_eq!(p.start(0, &path_of), Step::Played(0));
+
+        let Step::Played(first) = p.next(true, &visible, &path_of) else {
+            panic!("expected first shuffled track");
+        };
+        let target = if first == 3 { 4 } else { 3 };
+        assert!(p.shuffle_queue.contains(&target));
+
+        assert_eq!(p.start(target, &path_of), Step::Played(target));
+        assert!(!p.shuffle_queue.contains(&target));
+        assert_eq!(p.shuffle_remaining(), 3);
+
+        let mut played = HashSet::from([0, first, target]);
+        for _ in 0..3 {
+            let Step::Played(id) = p.next(true, &visible, &path_of) else {
+                panic!("expected remaining track to play");
+            };
+            assert_ne!(id, target);
+            assert!(played.insert(id), "track {id} played twice in cycle");
+        }
+        assert_eq!(played, visible.iter().copied().collect());
     }
 
     #[test]

@@ -12,6 +12,7 @@
 # Reverse-engineering / local binary artifacts
 *.apk
 *.dex
+*.db
 
 # Generated knowledge graph
 /graphify-out/

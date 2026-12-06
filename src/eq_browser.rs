@@ -1,8 +1,9 @@
 //! Searchable equalizer preset browser across built-in, JSON/file, and SQLite catalogs.
 
+#[cfg(has_embedded_community_presets)]
+use crate::eq::parse_json_presets;
 use crate::eq::{
-    count_sqlite_presets, load_presets_from_path, parse_json_presets, search_sqlite_presets,
-    NamedPreset, PRESETS,
+    count_sqlite_presets, load_presets_from_path, search_sqlite_presets, NamedPreset, PRESETS,
 };
 use ratatui::widgets::ListState;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 const SQLITE_RESULT_LIMIT: usize = 80;
 
 #[cfg(has_embedded_auto_eq_db)]
-const EMBEDDED_AUTO_EQ_DB: &[u8] = include_bytes!("../docs/EQ-presets/official/auto_eq.db");
+const EMBEDDED_AUTO_EQ_DB: &[u8] = include_bytes!("../assets/eq-presets/auto_eq.db");
 #[cfg(has_embedded_auto_eq_db)]
 const EMBEDDED_AUTO_EQ_HASH: &str = env!("EMBEDDED_AUTO_EQ_HASH");
 
@@ -42,7 +43,7 @@ impl EqPresetBrowser {
         );
 
         let mut db_overrides = vec![
-            PathBuf::from("docs/EQ-presets/official/auto_eq.db"),
+            PathBuf::from("assets/eq-presets/auto_eq.db"),
             PathBuf::from("auto_eq.db"),
         ];
         if let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
@@ -256,7 +257,7 @@ fn find_sqlite_db(
     let _ = embedded_cache_candidates;
     if allow_manifest_fallback {
         let manifest_db =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/official/auto_eq.db");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/eq-presets/auto_eq.db");
         if manifest_db.is_file() {
             return Some(manifest_db);
         }

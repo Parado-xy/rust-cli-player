@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn real_sqlite_catalog_if_present() {
-        let db_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EQ-presets/official/auto_eq.db");
+        let db_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/eq-presets/auto_eq.db");
         if !db_path.exists() {
             return;
         }

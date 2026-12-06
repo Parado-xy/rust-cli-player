@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-const AUTO_EQ_DB: &str = "docs/EQ-presets/official/auto_eq.db";
+const AUTO_EQ_DB: &str = "assets/eq-presets/auto_eq.db";
 const COMMUNITY_PRESETS: [&str; 1] = ["docs/EQ-presets/community/PA-CEQ-3.01.json"];
 
 fn fnv1a_file(path: &Path) -> std::io::Result<u64> {
